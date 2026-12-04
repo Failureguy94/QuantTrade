@@ -126,5 +126,18 @@
   }
   html {
     @apply font-sans;
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  /* A native <select>'s dropdown list is drawn by the browser, which does not
+     know the theme: options inherit the light text colour of the dark theme but
+     sit on the browser's own white list, leaving them unreadable. Give them the
+     theme's popover colours explicitly. */
+  select option,
+  select optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
   }
 }
