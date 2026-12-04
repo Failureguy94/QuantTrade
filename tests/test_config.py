@@ -96,6 +96,27 @@ def test_plain_postgres_urls_select_the_async_driver(url):
     )
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "postgresql://app:secret@ep-x.neon.tech/quant?sslmode=require&channel_binding=require",
+            "postgresql+asyncpg://app:secret@ep-x.neon.tech/quant?ssl=require",
+        ),
+        (
+            "postgresql+asyncpg://app:secret@db.internal/quant?sslmode=verify-full&application_name=api",
+            "postgresql+asyncpg://app:secret@db.internal/quant?ssl=verify-full&application_name=api",
+        ),
+        (
+            "postgresql+asyncpg://app:secret@db.internal/quant?ssl=require",
+            "postgresql+asyncpg://app:secret@db.internal/quant?ssl=require",
+        ),
+    ],
+)
+def test_libpq_ssl_options_are_translated_for_asyncpg(url, expected):
+    assert build(database_url=url).database_url == expected
+
+
 def test_cors_origins_accept_a_comma_separated_string():
     settings = build(cors_origins="https://a.example.com, https://b.example.com")
     assert settings.cors_origins == ["https://a.example.com", "https://b.example.com"]

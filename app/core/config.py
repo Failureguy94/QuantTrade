@@ -2,7 +2,7 @@ import json
 from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Self
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -10,6 +10,26 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 DEFAULT_JWT_SECRET = "development-only-change-me"
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://quant:quant@localhost:5433/quant"
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def _libpq_options_to_asyncpg(url: str) -> str:
+    """Translate libpq connection options that asyncpg does not accept.
+
+    SQLAlchemy passes URL query parameters to ``asyncpg.connect`` as keyword
+    arguments, but hosts such as Neon hand out libpq URLs ending in
+    ``?sslmode=require&channel_binding=require``. asyncpg names the first ``ssl``
+    and has no channel binding option, so either would stop the API starting.
+    """
+    parts = urlsplit(url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    if not any(key in ("sslmode", "channel_binding") for key, _ in query):
+        return url
+    translated = []
+    for key, val in query:
+        if key == "channel_binding":
+            continue
+        translated.append(("ssl" if key == "sslmode" else key, val))
+    return urlunsplit(parts._replace(query=urlencode(translated)))
 
 
 class Settings(BaseSettings):
@@ -110,7 +130,10 @@ class Settings(BaseSettings):
         """Accept the plain URLs hosting platforms hand out and select asyncpg."""
         for prefix in ("postgres://", "postgresql://"):
             if value.startswith(prefix):
-                return "postgresql+asyncpg://" + value[len(prefix) :]
+                value = "postgresql+asyncpg://" + value[len(prefix) :]
+                break
+        if value.startswith("postgresql+asyncpg://"):
+            value = _libpq_options_to_asyncpg(value)
         return value
 
     @field_validator("jwt_secret")
