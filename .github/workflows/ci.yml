@@ -37,9 +37,9 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://quant:quant@localhost:5432/quant
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -74,13 +74,13 @@ jobs:
         working-directory: web
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: pnpm
@@ -112,7 +112,7 @@ jobs:
     timeout-minutes: 25
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Made-up but repeatable prices, so the browser tests call no outside service.
       - name: Configure the stack for tests
@@ -139,11 +139,11 @@ jobs:
           echo "anonymous status: $status"
           test "$status" = "401"
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: pnpm
@@ -167,7 +167,7 @@ jobs:
 
       - name: Keep the traces of failed browser tests
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-results
           path: web/test-results
