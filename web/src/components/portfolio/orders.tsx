@@ -44,11 +44,10 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
   const instruments = useInstruments();
   const submit = useSubmitOrder(portfolio.id);
   const update = useUpdatePortfolio(portfolio.id);
-  // Show the new setting at once; the portfolio refetches once it is saved.
-  const allowShort =
-    update.isPending && update.variables.allow_short != null
-      ? update.variables.allow_short
-      : portfolio.allow_short;
+  // The clicked setting, shown at once (a controlled checkbox would otherwise snap
+  // back) until it is saved and the portfolio has been refetched.
+  const [pendingAllowShort, setPendingAllowShort] = useState<boolean | null>(null);
+  const allowShort = pendingAllowShort ?? portfolio.allow_short;
   const [instrumentId, setInstrumentId] = useState("");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [type, setType] = useState<"MARKET" | "LIMIT">("MARKET");
@@ -191,12 +190,16 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
                 className="mt-1"
                 checked={allowShort}
                 disabled={update.isPending}
-                onChange={(event) =>
+                onChange={(event) => {
+                  setPendingAllowShort(event.target.checked);
                   update.mutate(
                     { allow_short: event.target.checked },
-                    { onError: (error) => toast.error(errorMessage(error)) },
-                  )
-                }
+                    {
+                      onError: (error) => toast.error(errorMessage(error)),
+                      onSettled: () => setPendingAllowShort(null),
+                    },
+                  );
+                }}
               />
               <span>
                 Allow short selling in this portfolio
