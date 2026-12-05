@@ -31,7 +31,7 @@ dev = [
 ]
 # Error reporting; enabled by setting SENTRY_DSN.
 sentry = [
-  "sentry-sdk>=2.0,<3.0",
+  "sentry-sdk>=2.0,<4.0",
 ]
 
 [tool.pytest.ini_options]
