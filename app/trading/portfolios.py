@@ -5,9 +5,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import NotFoundError, UnprocessableError
 from app.core.money import MAX_LEDGER_VALUE, ZERO, quantize
 from app.models.identity import Instrument
@@ -17,6 +18,25 @@ from app.trading.ledger import LedgerAccount, LedgerKind, Posting, post_transact
 from app.trading.quotes import QuoteService, QuoteUnavailableError
 
 ACCOUNT_MODE_PAPER = "PAPER"
+
+
+def short_margin_multiplier() -> Decimal:
+    """Cash held per unit of short value: the proceeds plus the initial margin."""
+    return 1 + settings.paper_short_margin_rate
+
+
+async def short_collateral(db: AsyncSession, portfolio_id: uuid.UUID) -> Decimal:
+    """Cash that must stay in the portfolio while its short positions are open.
+
+    Each short is valued at the price it was opened at, not marked to market, so
+    the amount only changes when a short is opened or covered (see ADR-021).
+    """
+    total = await db.scalar(
+        select(
+            func.coalesce(func.sum(-Position.quantity * Position.average_price), 0)
+        ).where(Position.portfolio_id == portfolio_id, Position.quantity < 0)
+    )
+    return quantize(Decimal(total or 0) * short_margin_multiplier())
 
 
 @dataclass(frozen=True)
@@ -42,6 +62,9 @@ class PortfolioValuation:
     total_equity: Decimal
     unrealized_pnl: Decimal
     valued_at: datetime
+    # Cash held back as collateral for short positions; cash - cash_reserved is
+    # what new purchases can spend.
+    cash_reserved: Decimal = ZERO
     positions: list[PositionValuation] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -72,6 +95,7 @@ async def create_portfolio(
     name: str,
     base_currency: str,
     initial_capital: Decimal,
+    allow_short: bool = False,
 ) -> Portfolio:
     """Open a paper portfolio and record its opening deposit in the ledger."""
     capital = quantize(initial_capital)
@@ -82,6 +106,7 @@ async def create_portfolio(
         initial_capital=capital,
         cash_balance=capital,
         account_mode=ACCOUNT_MODE_PAPER,
+        allow_short=allow_short,
     )
     db.add(portfolio)
     await db.flush()
@@ -115,10 +140,15 @@ async def move_cash(
         raise UnprocessableError("Amount must be positive")
 
     signed = value if kind is LedgerKind.DEPOSIT else -value
-    if portfolio.cash_balance + signed < 0:
-        raise UnprocessableError(
-            f"Insufficient cash: {portfolio.cash_balance} available, {value} requested"
-        )
+    if signed < 0:
+        reserved = await short_collateral(db, portfolio.id)
+        available = portfolio.cash_balance - reserved
+        if value > available:
+            held = f" ({reserved} is held against short positions)" if reserved else ""
+            raise UnprocessableError(
+                f"Insufficient cash: {max(available, ZERO)} available, "
+                f"{value} requested{held}"
+            )
     if portfolio.cash_balance + signed > MAX_LEDGER_VALUE:
         raise UnprocessableError("Deposit would exceed the maximum representable balance")
     portfolio.cash_balance += signed
@@ -154,8 +184,11 @@ async def value_portfolio(
     warnings: list[str] = []
     positions_value = ZERO
     unrealized = ZERO
+    short_cost = ZERO
 
     for position, symbol in (await db.execute(stmt)).all():
+        if position.quantity < 0:
+            short_cost -= position.quantity * position.average_price
         cost_basis = quantize(position.quantity * position.average_price)
         try:
             quote = await quotes.get_quote(position.instrument_id)
@@ -190,6 +223,7 @@ async def value_portfolio(
         total_equity=portfolio.cash_balance + positions_value,
         unrealized_pnl=unrealized,
         valued_at=datetime.now(UTC),
+        cash_reserved=quantize(short_cost * short_margin_multiplier()),
         positions=valuations,
         warnings=warnings,
     )

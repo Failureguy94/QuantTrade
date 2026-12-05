@@ -7,6 +7,17 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
 
 ## [Unreleased]
 
+### Added
+
+- Paper short selling, per portfolio (`allow_short`, off by default). Selling beyond
+  the holding opens a short position; 150% of its opening value is held from cash as
+  collateral (`PAPER_SHORT_MARGIN_RATE`); buying covers it, and one order can flip a
+  position from long to short or back. The ledger gains a `SHORT_POSITIONS` account and
+  reconciles longs and shorts separately; the valuation reports `cash_reserved`. In the
+  web app: a switch when opening a portfolio and on the order ticket, short positions
+  labelled, and the collateral shown under cash. Borrowing is free and there are no
+  margin calls (ADR-021).
+
 ### Changed
 
 - Dependencies: pandas 3, pytest 9, pytest-asyncio 1, mypy 2 are now allowed (tested

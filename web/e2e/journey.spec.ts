@@ -161,8 +161,21 @@ test("from a new account to a measured result", async ({ page }) => {
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("cell", { name: "cancelled" })).toBeVisible();
 
+  // Selling more than is held is refused until short selling is switched on; then
+  // selling 15 of the 10 held leaves the portfolio 5 short.
+  await field(page, "Type").selectOption("MARKET");
+  await field(page, "Side").selectOption("SELL");
+  await field(page, "Quantity").fill("15");
+  await page.getByRole("button", { name: "Sell AAPL", exact: true }).click();
+  await expect(alert(page, "short selling is not enabled")).toBeVisible();
+  await page.getByLabel("Allow short selling in this portfolio").check();
+  await expect(text(page, /Selling more than you hold opens a short position/)).toBeVisible();
+  await page.getByRole("button", { name: "Sell AAPL", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "filled" })).toHaveCount(2);
+
   await page.getByRole("tab", { name: "Overview" }).click();
-  await expect(page.getByRole("cell", { name: "AAPL", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "AAPL Short" })).toBeVisible();
+  await expect(text(page, /held as short collateral/)).toBeVisible();
   await snap(page, "portfolio");
 
   await page.getByRole("tab", { name: "Trades" }).click();

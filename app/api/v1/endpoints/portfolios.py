@@ -80,6 +80,7 @@ async def create_portfolio(
         name=payload.name,
         base_currency=payload.base_currency,
         initial_capital=payload.initial_capital,
+        allow_short=payload.allow_short,
     )
     await db.commit()
     await db.refresh(portfolio)
@@ -121,8 +122,12 @@ async def rename_portfolio(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Rename the portfolio or switch short selling on or off."""
     portfolio = await portfolio_service.get_owned_portfolio(db, current_user.id, portfolio_id)
-    portfolio.name = payload.name
+    if payload.name is not None:
+        portfolio.name = payload.name
+    if payload.allow_short is not None:
+        portfolio.allow_short = payload.allow_short
     await db.commit()
     await db.refresh(portfolio)
     return portfolio

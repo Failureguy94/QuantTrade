@@ -493,7 +493,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Rename Portfolio */
+        /**
+         * Rename Portfolio
+         * @description Rename the portfolio or switch short selling on or off.
+         */
         patch: operations["rename_portfolio"];
         trace?: never;
     };
@@ -1445,6 +1448,12 @@ export interface components {
         };
         /** PortfolioCreate */
         PortfolioCreate: {
+            /**
+             * Allow Short
+             * @description Allow SELL orders beyond the holding, opening short positions.
+             * @default false
+             */
+            allow_short?: boolean;
             /** Base Currency */
             base_currency: string;
             /** Initial Capital */
@@ -1456,6 +1465,8 @@ export interface components {
         PortfolioRead: {
             /** Account Mode */
             account_mode: string;
+            /** Allow Short */
+            allow_short: boolean;
             /** Base Currency */
             base_currency: string;
             /** Cash Balance */
@@ -1480,15 +1491,28 @@ export interface components {
              */
             updated_at: string;
         };
-        /** PortfolioUpdate */
+        /**
+         * PortfolioUpdate
+         * @description Fields to change; omitted fields are left as they are.
+         */
         PortfolioUpdate: {
+            /**
+             * Allow Short
+             * @description Turning this off blocks new short sales; open shorts can still be covered.
+             */
+            allow_short?: boolean | null;
             /** Name */
-            name: string;
+            name?: string | null;
         };
         /** PortfolioValuationRead */
         PortfolioValuationRead: {
             /** Cash */
             cash: string;
+            /**
+             * Cash Reserved
+             * @description Cash held as collateral for short positions; it cannot be spent.
+             */
+            cash_reserved: string;
             /** Currency Code */
             currency_code: string;
             /**

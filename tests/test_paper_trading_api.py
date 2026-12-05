@@ -309,7 +309,7 @@ async def test_orders_the_account_cannot_support_are_rejected(
 
     naked = await place(async_client, headers, portfolio_id, aapl.id, "SELL", "1")
     assert naked.json()["status"] == "REJECTED"
-    assert "short selling is not supported" in naked.json()["rejection_reason"]
+    assert "short selling is not enabled" in naked.json()["rejection_reason"]
 
     await place(async_client, headers, portfolio_id, aapl.id, "BUY", "2")
     oversell = await place(async_client, headers, portfolio_id, aapl.id, "SELL", "2.00000001")
@@ -671,6 +671,287 @@ async def test_provider_quotes_are_rounded_to_candle_precision(
         await async_client.get(f"{BASE}/{portfolio_id}/valuation", headers=headers)
     ).json()
     assert D(valuation["positions"][0]["market_price"]) == D("355.630005")
+
+
+# ---------------------------------------------------------------------------
+# Short selling
+# ---------------------------------------------------------------------------
+async def open_short_portfolio(client: AsyncClient, headers: dict, capital: str = "100000") -> str:
+    response = await client.post(
+        BASE,
+        json={
+            "name": "Long/short",
+            "base_currency": "USD",
+            "initial_capital": capital,
+            "allow_short": True,
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["allow_short"] is True
+    return response.json()["id"]
+
+
+async def positions_by_symbol(client: AsyncClient, headers: dict, portfolio_id: str) -> dict:
+    response = await client.get(f"{BASE}/{portfolio_id}/positions", headers=headers)
+    return {p["symbol"]: p for p in response.json()}
+
+
+async def test_short_selling_is_off_until_enabled(async_client: AsyncClient, account):
+    portfolio_id, headers, aapl = account
+    detail = (await async_client.get(f"{BASE}/{portfolio_id}", headers=headers)).json()
+    assert detail["allow_short"] is False
+
+    refused = await place(async_client, headers, portfolio_id, aapl.id, "SELL", "1")
+    assert "short selling is not enabled" in refused.json()["rejection_reason"]
+
+    enabled = await async_client.patch(
+        f"{BASE}/{portfolio_id}", json={"allow_short": True}, headers=headers
+    )
+    assert enabled.json()["allow_short"] is True
+    assert enabled.json()["name"] == "Paper account"  # untouched
+    short = await place(async_client, headers, portfolio_id, aapl.id, "SELL", "3")
+    assert short.json()["status"] == "FILLED"
+
+    # Switching it off blocks new shorts but never traps an open one.
+    await async_client.patch(f"{BASE}/{portfolio_id}", json={"allow_short": False}, headers=headers)
+    more = await place(async_client, headers, portfolio_id, aapl.id, "SELL", "1")
+    assert more.json()["status"] == "REJECTED"
+    cover = await place(async_client, headers, portfolio_id, aapl.id, "BUY", "3")
+    assert cover.json()["status"] == "FILLED"
+    assert await positions_by_symbol(async_client, headers, portfolio_id) == {}
+
+    nothing = await async_client.patch(f"{BASE}/{portfolio_id}", json={}, headers=headers)
+    assert nothing.status_code == 422
+
+
+async def test_short_and_cover_realises_the_gain(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    fake_provider.set_quote("AAPL", "200")
+    aapl = instruments["XNAS:AAPL"]
+    portfolio_id = await open_short_portfolio(async_client, auth_headers)
+
+    # Sell short 10 at 200 * 0.9998 = 199.96: proceeds 1999.60 less 0.9998 commission.
+    short = await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "10")
+    assert short.json()["status"] == "FILLED", short.text
+    position = (await positions_by_symbol(async_client, auth_headers, portfolio_id))["AAPL"]
+    assert D(position["quantity"]) == -10
+    assert D(position["average_price"]) == D("199.96")
+    assert await cash(async_client, auth_headers, portfolio_id) == D("101998.6002")
+
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert D(ledger["balances"]["SHORT_POSITIONS"]) == D("-1999.60")
+    assert D(ledger["balances"]["SECURITIES"]) == 0
+    assert D(ledger["positions_cost"]) == D("-1999.60")
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+    # Marked to market: a short gains as the price falls.
+    fake_provider.set_quote("AAPL", "180")
+    valuation = (
+        await async_client.get(f"{BASE}/{portfolio_id}/valuation", headers=auth_headers)
+    ).json()
+    assert D(valuation["positions"][0]["market_value"]) == D("-1800")
+    assert D(valuation["positions"][0]["unrealized_pnl"]) == D("199.60")
+    assert D(valuation["cash_reserved"]) == D("2999.40")  # 150% of 1999.60
+    assert D(valuation["total_equity"]) == D("101998.6002") - D("1800")
+
+    # Buy to cover at 180 * 1.0002 = 180.036.
+    cover = await place(async_client, auth_headers, portfolio_id, aapl.id, "BUY", "10")
+    assert cover.json()["status"] == "FILLED"
+    assert await positions_by_symbol(async_client, auth_headers, portfolio_id) == {}
+
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert D(ledger["balances"]["SHORT_POSITIONS"]) == 0
+    assert D(ledger["balances"]["REALIZED_PNL"]) == -(D("1999.60") - D("1800.36"))
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+    gain = -D(ledger["balances"]["REALIZED_PNL"])
+    fees = D(ledger["balances"]["FEES"])
+    final_cash = await cash(async_client, auth_headers, portfolio_id)
+    assert final_cash == D("100000") + gain - fees == D("100197.34002")
+
+    descriptions = [
+        tx["description"]
+        for tx in (
+            await async_client.get(f"{BASE}/{portfolio_id}/ledger", headers=auth_headers)
+        ).json()
+    ]
+    assert "Sell short 10 AAPL @ 199.96000000" in descriptions
+    assert "Buy to cover 10 AAPL @ 180.03600000" in descriptions
+
+
+async def test_one_order_can_close_a_position_and_open_the_other_side(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    fake_provider.set_quote("AAPL", "200")
+    aapl = instruments["XNAS:AAPL"]
+    portfolio_id = await open_short_portfolio(async_client, auth_headers)
+    await place(async_client, auth_headers, portfolio_id, aapl.id, "BUY", "10")  # @ 200.04
+
+    # Sell 15 @ 199.96: closes the 10 held (loss 0.80) and sells 5 short.
+    flip = await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "15")
+    assert flip.json()["status"] == "FILLED", flip.text
+    position = (await positions_by_symbol(async_client, auth_headers, portfolio_id))["AAPL"]
+    assert (D(position["quantity"]), D(position["average_price"])) == (-5, D("199.96"))
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert D(ledger["balances"]["SECURITIES"]) == 0
+    assert D(ledger["balances"]["SHORT_POSITIONS"]) == D("-999.80")
+    assert D(ledger["balances"]["REALIZED_PNL"]) == D("0.80")
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+    # Buy 8 @ 200.04: covers the 5 short (loss 0.40) and goes 3 long.
+    back = await place(async_client, auth_headers, portfolio_id, aapl.id, "BUY", "8")
+    assert back.json()["status"] == "FILLED"
+    position = (await positions_by_symbol(async_client, auth_headers, portfolio_id))["AAPL"]
+    assert (D(position["quantity"]), D(position["average_price"])) == (3, D("200.04"))
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert D(ledger["balances"]["SHORT_POSITIONS"]) == 0
+    assert D(ledger["balances"]["SECURITIES"]) == D("600.12")
+    assert D(ledger["balances"]["REALIZED_PNL"]) == D("1.20")
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+    descriptions = [
+        tx["description"]
+        for tx in (
+            await async_client.get(f"{BASE}/{portfolio_id}/ledger", headers=auth_headers)
+        ).json()
+    ]
+    assert any("closes 10.00000000 long, opens 5.00000000 short" in d for d in descriptions)
+    assert any("covers 5.00000000 short, opens 3.00000000 long" in d for d in descriptions)
+
+
+async def test_shorts_need_margin_and_lock_up_collateral(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    fake_provider.set_quote("AAPL", "100")
+    fake_provider.set_quote("MSFT", "10")
+    aapl, msft = instruments["XNAS:AAPL"], instruments["XNAS:MSFT"]
+    portfolio_id = await open_short_portfolio(async_client, auth_headers, capital="1000")
+
+    # Shorting 20 @ 99.98 needs 2999.40 of collateral; the account would hold 2998.6002.
+    too_big = await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "20")
+    assert too_big.json()["status"] == "REJECTED"
+    assert "Insufficient margin" in too_big.json()["rejection_reason"]
+    assert await cash(async_client, auth_headers, portfolio_id) == D("1000")
+
+    # 19 fits: cash 2898.67019 against 2849.43 of collateral, so 49.24019 is free.
+    fits = await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "19")
+    assert fits.json()["status"] == "FILLED", fits.text
+
+    # Collateral cannot be spent on purchases ...
+    over = await place(async_client, auth_headers, portfolio_id, msft.id, "BUY", "5")
+    assert over.json()["status"] == "REJECTED"
+    reason = over.json()["rejection_reason"]
+    assert "Insufficient cash" in reason and "held against short positions" in reason
+    under = await place(async_client, auth_headers, portfolio_id, msft.id, "BUY", "4")
+    assert under.json()["status"] == "FILLED"
+
+    # ... or withdrawn.
+    withdraw = await async_client.post(
+        f"{BASE}/{portfolio_id}/cash",
+        json={"kind": "WITHDRAWAL", "amount": "50"},
+        headers=auth_headers,
+    )
+    assert withdraw.status_code == 422
+    assert "held against short positions" in withdraw.json()["detail"]
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+
+async def test_a_short_can_always_be_covered(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    fake_provider.set_quote("AAPL", "100")
+    aapl = instruments["XNAS:AAPL"]
+    portfolio_id = await open_short_portfolio(async_client, auth_headers, capital="1000")
+    await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "19")  # @ 99.98
+
+    # The price doubles: covering costs more than the account holds, and is still allowed.
+    fake_provider.set_quote("AAPL", "200")
+    cover = await place(async_client, auth_headers, portfolio_id, aapl.id, "BUY", "19")
+    assert cover.json()["status"] == "FILLED", cover.text
+    assert await cash(async_client, auth_headers, portfolio_id) == D("-903.99019")
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+    # With a deficit nothing new can be bought or shorted.
+    buy = await place(async_client, auth_headers, portfolio_id, aapl.id, "BUY", "1")
+    assert buy.json()["status"] == "REJECTED"
+    short = await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "1")
+    assert short.json()["status"] == "REJECTED"
+
+
+async def test_reducing_a_position_is_never_refused_for_margin(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    fake_provider.set_quote("AAPL", "100")
+    fake_provider.set_quote("MSFT", "100")
+    aapl, msft = instruments["XNAS:AAPL"], instruments["XNAS:MSFT"]
+    portfolio_id = await open_short_portfolio(async_client, auth_headers, capital="1000")
+    await place(async_client, auth_headers, portfolio_id, msft.id, "BUY", "1")  # @ 100.02
+    await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "10")  # @ 99.98
+
+    # AAPL triples and half the short is bought back at 300.06: cash (398.17994) is
+    # now below the collateral still owed on the other half (749.85).
+    fake_provider.set_quote("AAPL", "300")
+    cover = await place(async_client, auth_headers, portfolio_id, aapl.id, "BUY", "5")
+    assert cover.json()["status"] == "FILLED"
+    valuation = (
+        await async_client.get(f"{BASE}/{portfolio_id}/valuation", headers=auth_headers)
+    ).json()
+    assert D(valuation["cash"]) == D("398.17994")
+    assert D(valuation["cash_reserved"]) == D("749.85")
+
+    more = await place(async_client, auth_headers, portfolio_id, msft.id, "BUY", "1")
+    assert more.json()["status"] == "REJECTED"
+    # Selling the MSFT holding only raises cash, so it goes through all the same.
+    sell = await place(async_client, auth_headers, portfolio_id, msft.id, "SELL", "1")
+    assert sell.json()["status"] == "FILLED", sell.json()["rejection_reason"]
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+
+async def test_short_limit_order_rests_until_the_price_rises(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    fake_provider.set_quote("AAPL", "200")
+    aapl = instruments["XNAS:AAPL"]
+    portfolio_id = await open_short_portfolio(async_client, auth_headers)
+
+    resting = await place(
+        async_client, auth_headers, portfolio_id, aapl.id, "SELL", "5", limit_price="210"
+    )
+    assert resting.json()["status"] == "OPEN"
+    fake_provider.set_quote("AAPL", "215")
+    changed = (
+        await async_client.post(f"{BASE}/{portfolio_id}/orders/process", headers=auth_headers)
+    ).json()
+    assert [order["status"] for order in changed] == ["FILLED"]
+    position = (await positions_by_symbol(async_client, auth_headers, portfolio_id))["AAPL"]
+    assert (D(position["quantity"]), D(position["average_price"])) == (-5, D("214.957"))
+
+
+async def test_shorts_add_up_at_a_blended_price(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    fake_provider.set_quote("AAPL", "100")
+    aapl = instruments["XNAS:AAPL"]
+    portfolio_id = await open_short_portfolio(async_client, auth_headers)
+    await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "10")  # @ 99.98
+    fake_provider.set_quote("AAPL", "110")
+    await place(async_client, auth_headers, portfolio_id, aapl.id, "SELL", "10")  # @ 109.978
+    position = (await positions_by_symbol(async_client, auth_headers, portfolio_id))["AAPL"]
+    assert (D(position["quantity"]), D(position["average_price"])) == (-20, D("104.979"))
+
+    # A partial cover releases cost at the average price and keeps it for the rest.
+    fake_provider.set_quote("AAPL", "100")
+    await place(async_client, auth_headers, portfolio_id, aapl.id, "BUY", "5")  # @ 100.02
+    position = (await positions_by_symbol(async_client, auth_headers, portfolio_id))["AAPL"]
+    assert (D(position["quantity"]), D(position["average_price"])) == (-15, D("104.979"))
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert D(ledger["balances"]["SHORT_POSITIONS"]) == D("-2099.58") + 5 * D("104.979")
+    assert D(ledger["balances"]["REALIZED_PNL"]) == 5 * D("100.02") - 5 * D("104.979")
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
 
 
 # ---------------------------------------------------------------------------

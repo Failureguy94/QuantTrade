@@ -25,6 +25,10 @@ class PortfolioCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=150)
     base_currency: str = Field(..., min_length=3, max_length=3)
     initial_capital: PositiveAmount
+    allow_short: bool = Field(
+        default=False,
+        description="Allow SELL orders beyond the holding, opening short positions.",
+    )
 
     _normalize_currency = field_validator("base_currency")(_currency)
 
@@ -37,14 +41,28 @@ class PortfolioCreate(BaseModel):
 
 
 class PortfolioUpdate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=150)
+    """Fields to change; omitted fields are left as they are."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=150)
+    allow_short: bool | None = Field(
+        default=None,
+        description="Turning this off blocks new short sales; open shorts can still be covered.",
+    )
 
     @field_validator("name")
     @classmethod
-    def name_not_blank(cls, value: str) -> str:
+    def name_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if not value.strip():
             raise ValueError("must not be blank")
         return value.strip()
+
+    @model_validator(mode="after")
+    def something_to_change(self) -> "PortfolioUpdate":
+        if self.name is None and self.allow_short is None:
+            raise ValueError("provide name or allow_short")
+        return self
 
 
 class PortfolioRead(BaseModel):
@@ -56,6 +74,7 @@ class PortfolioRead(BaseModel):
     initial_capital: DecimalStr
     cash_balance: DecimalStr
     account_mode: str
+    allow_short: bool
     created_at: datetime
     updated_at: datetime
 
@@ -100,6 +119,9 @@ class PortfolioValuationRead(BaseModel):
     total_equity: DecimalStr
     unrealized_pnl: DecimalStr
     valued_at: datetime
+    cash_reserved: DecimalStr = Field(
+        description="Cash held as collateral for short positions; it cannot be spent."
+    )
     positions: list[PositionValuationRead]
     warnings: list[str]
 

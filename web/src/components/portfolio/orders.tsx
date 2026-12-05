@@ -30,6 +30,7 @@ import {
   useOrderDetail,
   useOrders,
   useSubmitOrder,
+  useUpdatePortfolio,
 } from "@/hooks/use-api";
 import { errorMessage } from "@/lib/api/client";
 import type { Order, Portfolio } from "@/lib/api/types";
@@ -42,6 +43,12 @@ function newKey(): string {
 function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
   const instruments = useInstruments();
   const submit = useSubmitOrder(portfolio.id);
+  const update = useUpdatePortfolio(portfolio.id);
+  // Show the new setting at once; the portfolio refetches once it is saved.
+  const allowShort =
+    update.isPending && update.variables.allow_short != null
+      ? update.variables.allow_short
+      : portfolio.allow_short;
   const [instrumentId, setInstrumentId] = useState("");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [type, setType] = useState<"MARKET" | "LIMIT">("MARKET");
@@ -94,6 +101,9 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
         <CardDescription>
           Market orders fill at the latest daily price plus slippage. Limit orders wait until the
           price reaches your limit.
+          {portfolio.allow_short
+            ? " Selling more than you hold opens a short position; 150% of its value is held from your cash as collateral."
+            : ""}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -175,6 +185,26 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
                 </Field>
               ) : null}
             </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={allowShort}
+                disabled={update.isPending}
+                onChange={(event) =>
+                  update.mutate(
+                    { allow_short: event.target.checked },
+                    { onError: (error) => toast.error(errorMessage(error)) },
+                  )
+                }
+              />
+              <span>
+                Allow short selling in this portfolio
+                <span className="block text-xs text-muted-foreground">
+                  Turning it off stops new short sales; open shorts can still be bought back.
+                </span>
+              </span>
+            </label>
             <FormError message={submit.error ? errorMessage(submit.error) : null} />
             {outcome?.status === "REJECTED" ? (
               <FormError message={`Rejected: ${outcome.rejection_reason ?? "no reason given"}`} />

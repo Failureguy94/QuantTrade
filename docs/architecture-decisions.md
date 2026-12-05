@@ -158,3 +158,25 @@ address, not Neon's `-pooler` one: that pooler runs PgBouncer in transaction mod
 which breaks asyncpg's prepared statements, and the API keeps its own small pool. Neon's
 free database pauses when idle, which adds a moment to the first request after a
 quiet spell; the free Render API sleeps on the same schedule, so users see one wait.
+
+## ADR-021: Paper short selling with fixed cash collateral
+
+A short is a negative `Position`; `average_price` stays positive and is the price it
+was sold at. The sale proceeds are credited to cash, and a `SHORT_POSITIONS` ledger
+account (a liability, credit balance) records what is owed at that price, kept apart
+from `SECURITIES` so the balances read as a balance sheet and reconciliation checks
+longs and shorts separately. One fill can close the existing position and open one on
+the other side; it posts a single transaction that releases the closed part's cost,
+realises its P&L and carries the opened part at the fill price.
+
+Collateral follows the US Regulation T initial margin: cash of (1 + 0.5) times the
+short's value must stay in the account, so opening a short needs half its value in free
+cash. Each short is valued at its opening price, not marked to market, so the reserve
+only changes when shorts are opened or covered and checking an order needs no prices
+for the rest of the portfolio. The cost is realism: there are no maintenance margin
+calls or forced buy-ins, borrowing is always available and free, and dividends on
+borrowed shares are not charged. Buying to cover is never refused for lack of cash,
+even if that leaves cash negative, because refusing would trap the account in its
+riskiest position. Short selling is off by default because it changes what a SELL can
+do; switching it off later blocks new short sales but never prevents covering.
+

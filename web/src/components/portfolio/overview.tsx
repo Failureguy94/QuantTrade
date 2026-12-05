@@ -7,6 +7,7 @@ import { EquityChart } from "@/components/charts/equity-chart";
 import { Field, FormError, NativeSelect } from "@/components/field";
 import { Stat, StatGrid } from "@/components/stat";
 import { EmptyState, ErrorState, LoadingRows, Spinner, Warnings } from "@/components/states";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -124,6 +125,7 @@ export function PortfolioOverview({ portfolio }: { portfolio: Portfolio }) {
   const equity = toNumber(data.total_equity) ?? 0;
   const initial = toNumber(portfolio.initial_capital) ?? 0;
   const history = snapshots.data ?? [];
+  const reserved = toNumber(data.cash_reserved) ?? 0;
 
   return (
     <div className="space-y-6">
@@ -134,7 +136,15 @@ export function PortfolioOverview({ portfolio }: { portfolio: Portfolio }) {
           value={formatMoney(data.total_equity, currency)}
           hint={`As of ${formatDate(data.valued_at)}`}
         />
-        <Stat label="Cash" value={formatMoney(data.cash, currency)} />
+        <Stat
+          label="Cash"
+          value={formatMoney(data.cash, currency)}
+          hint={
+            reserved > 0
+              ? `${formatMoney(data.cash_reserved, currency)} held as short collateral`
+              : undefined
+          }
+        />
         <Stat label="Positions" value={formatMoney(data.positions_value, currency)} />
         <Stat
           label="Unrealised P&L"
@@ -157,7 +167,7 @@ export function PortfolioOverview({ portfolio }: { portfolio: Portfolio }) {
           {data.positions.length === 0 ? (
             <EmptyState
               title="No positions"
-              description="Place a buy order on the Orders tab to open one."
+              description="Place an order on the Orders tab to open one."
             />
           ) : (
             <div className="overflow-x-auto rounded-lg border">
@@ -176,7 +186,14 @@ export function PortfolioOverview({ portfolio }: { portfolio: Portfolio }) {
                 <TableBody>
                   {data.positions.map((position) => (
                     <TableRow key={position.instrument_id}>
-                      <TableCell className="font-medium">{position.symbol}</TableCell>
+                      <TableCell className="font-medium">
+                        {position.symbol}
+                        {(toNumber(position.quantity) ?? 0) < 0 ? (
+                          <Badge variant="outline" className="ml-2">
+                            Short
+                          </Badge>
+                        ) : null}
+                      </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {formatNumber(position.quantity, 4)}
                       </TableCell>

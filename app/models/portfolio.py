@@ -3,6 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -31,6 +32,10 @@ class Portfolio(UUIDPrimaryKey, TimestampMixin, Base):
     initial_capital: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
     cash_balance: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
     account_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="PAPER")
+    # Whether SELL orders may go beyond the holding and open a short position.
+    allow_short: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
 
 class PortfolioAllocation(UUIDPrimaryKey, TimestampMixin, Base):
@@ -51,6 +56,9 @@ class PortfolioAllocation(UUIDPrimaryKey, TimestampMixin, Base):
 
 
 class Position(UUIDPrimaryKey, TimestampMixin, Base):
+    """Holding in one instrument. ``quantity`` is negative for a short position;
+    ``average_price`` is always positive (the average price it was opened at)."""
+
     __tablename__ = "positions"
     __table_args__ = (
         UniqueConstraint("portfolio_id", "instrument_id", name="uq_position_portfolio_instrument"),

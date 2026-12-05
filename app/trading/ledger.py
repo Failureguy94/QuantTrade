@@ -8,7 +8,9 @@ projections; this ledger is the record they are reconciled against.
 Accounts
 --------
 ``CASH``                 asset   — money available to trade
-``SECURITIES``           asset   — holdings at cost, tagged with the instrument
+``SECURITIES``           asset   — long holdings at cost, tagged with the instrument
+``SHORT_POSITIONS``      liability — shares owed on short sales, at the price they were
+                                   sold (credit balance), tagged with the instrument
 ``CONTRIBUTED_CAPITAL``  equity  — deposits less withdrawals (credit balance)
 ``REALIZED_PNL``         income  — gains are credits, losses debits
 ``FEES``                 expense — commissions paid
@@ -38,6 +40,7 @@ SECURITIES_TOLERANCE = Decimal("0.01")
 class LedgerAccount(StrEnum):
     CASH = "CASH"
     SECURITIES = "SECURITIES"
+    SHORT_POSITIONS = "SHORT_POSITIONS"
     CONTRIBUTED_CAPITAL = "CONTRIBUTED_CAPITAL"
     REALIZED_PNL = "REALIZED_PNL"
     FEES = "FEES"
@@ -67,6 +70,9 @@ class LedgerReconciliation:
     ledger_cash: Decimal
     portfolio_cash: Decimal
     cash_difference: Decimal
+    # Long holdings at cost minus short positions at their opening price: the
+    # SECURITIES and SHORT_POSITIONS balances together, and the same figure
+    # computed from the Position rows.
     ledger_securities_cost: Decimal
     positions_cost: Decimal
     securities_difference: Decimal
@@ -137,13 +143,18 @@ async def account_balances(db: AsyncSession, portfolio_id: uuid.UUID) -> dict[st
 
 
 async def securities_cost(
-    db: AsyncSession, portfolio_id: uuid.UUID, instrument_id: uuid.UUID
+    db: AsyncSession,
+    portfolio_id: uuid.UUID,
+    instrument_id: uuid.UUID,
+    account: LedgerAccount = LedgerAccount.SECURITIES,
 ) -> Decimal:
-    """Cost of the holding in one instrument according to the ledger."""
+    """Signed balance of ``account`` for one instrument: the cost of a long
+    holding (SECURITIES, positive) or the proceeds owed on a short position
+    (SHORT_POSITIONS, negative)."""
     amount = await db.scalar(
         select(func.coalesce(func.sum(LedgerEntry.amount), 0)).where(
             LedgerEntry.portfolio_id == portfolio_id,
-            LedgerEntry.account == LedgerAccount.SECURITIES.value,
+            LedgerEntry.account == account.value,
             LedgerEntry.instrument_id == instrument_id,
         )
     )
@@ -153,14 +164,27 @@ async def securities_cost(
 async def reconcile(db: AsyncSession, portfolio: Portfolio) -> LedgerReconciliation:
     """Compare the ledger with the portfolio's cash and position projections."""
     balances = await account_balances(db, portfolio.id)
-    positions_cost = await db.scalar(
-        select(func.coalesce(func.sum(Position.quantity * Position.average_price), 0)).where(
-            Position.portfolio_id == portfolio.id
+    cost = Position.quantity * Position.average_price
+    long_cost, short_cost = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(cost).filter(Position.quantity > 0), 0),
+                func.coalesce(func.sum(cost).filter(Position.quantity < 0), 0),
+            ).where(Position.portfolio_id == portfolio.id)
         )
-    )
-    positions_cost = quantize(Decimal(positions_cost or 0))
+    ).one()
+    long_cost = quantize(Decimal(long_cost))
+    short_cost = quantize(Decimal(short_cost))
+    ledger_long = balances[LedgerAccount.SECURITIES.value]
+    ledger_short = balances[LedgerAccount.SHORT_POSITIONS.value]
+    # Longs and shorts are compared separately so an error in one cannot hide
+    # behind an opposite error in the other.
+    long_difference = quantize(long_cost - ledger_long)
+    short_difference = quantize(short_cost - ledger_short)
+
+    positions_cost = long_cost + short_cost
+    ledger_securities = ledger_long + ledger_short
     ledger_cash = balances[LedgerAccount.CASH.value]
-    ledger_securities = balances[LedgerAccount.SECURITIES.value]
     cash_difference = quantize(portfolio.cash_balance - ledger_cash)
     securities_difference = quantize(positions_cost - ledger_securities)
     return LedgerReconciliation(
@@ -173,6 +197,8 @@ async def reconcile(db: AsyncSession, portfolio: Portfolio) -> LedgerReconciliat
         securities_difference=securities_difference,
         is_balanced=sum(balances.values(), ZERO) == 0,
         is_reconciled=(
-            cash_difference == 0 and abs(securities_difference) <= SECURITIES_TOLERANCE
+            cash_difference == 0
+            and abs(long_difference) <= SECURITIES_TOLERANCE
+            and abs(short_difference) <= SECURITIES_TOLERANCE
         ),
     )

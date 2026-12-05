@@ -30,7 +30,7 @@ export default function PortfolioPage() {
       <PageHeader
         back={{ href: "/portfolios", label: "Portfolios" }}
         title={data.name}
-        description={`Paper account · ${data.base_currency} · started with ${formatMoney(data.initial_capital, data.base_currency)}`}
+        description={`Paper account · ${data.base_currency} · started with ${formatMoney(data.initial_capital, data.base_currency)}${data.allow_short ? " · short selling on" : ""}`}
         actions={
           <>
             <Button variant="outline" onClick={() => setMovingCash(true)}>

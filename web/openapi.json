@@ -1409,6 +1409,12 @@
       },
       "PortfolioCreate": {
         "properties": {
+          "allow_short": {
+            "default": false,
+            "description": "Allow SELL orders beyond the holding, opening short positions.",
+            "title": "Allow Short",
+            "type": "boolean"
+          },
           "base_currency": {
             "maxLength": 3,
             "minLength": 3,
@@ -1447,6 +1453,10 @@
           "account_mode": {
             "title": "Account Mode",
             "type": "string"
+          },
+          "allow_short": {
+            "title": "Allow Short",
+            "type": "boolean"
           },
           "base_currency": {
             "title": "Base Currency",
@@ -1487,6 +1497,7 @@
           "initial_capital",
           "cash_balance",
           "account_mode",
+          "allow_short",
           "created_at",
           "updated_at"
         ],
@@ -1494,17 +1505,34 @@
         "type": "object"
       },
       "PortfolioUpdate": {
+        "description": "Fields to change; omitted fields are left as they are.",
         "properties": {
+          "allow_short": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Turning this off blocks new short sales; open shorts can still be covered.",
+            "title": "Allow Short"
+          },
           "name": {
-            "maxLength": 150,
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           }
         },
-        "required": [
-          "name"
-        ],
         "title": "PortfolioUpdate",
         "type": "object"
       },
@@ -1512,6 +1540,11 @@
         "properties": {
           "cash": {
             "title": "Cash",
+            "type": "string"
+          },
+          "cash_reserved": {
+            "description": "Cash held as collateral for short positions; it cannot be spent.",
+            "title": "Cash Reserved",
             "type": "string"
           },
           "currency_code": {
@@ -1563,6 +1596,7 @@
           "total_equity",
           "unrealized_pnl",
           "valued_at",
+          "cash_reserved",
           "positions",
           "warnings"
         ],
@@ -3805,6 +3839,7 @@
         ]
       },
       "patch": {
+        "description": "Rename the portfolio or switch short selling on or off.",
         "operationId": "rename_portfolio",
         "parameters": [
           {

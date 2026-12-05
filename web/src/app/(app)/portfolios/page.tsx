@@ -38,6 +38,7 @@ function CreatePortfolioDialog({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [capital, setCapital] = useState("100000");
+  const [allowShort, setAllowShort] = useState(false);
 
   // A portfolio trades instruments in its own currency, so offer the ones that exist.
   const currencies = [
@@ -58,7 +59,7 @@ function CreatePortfolioDialog({ onClose }: { onClose: () => void }) {
           onSubmit={(event) => {
             event.preventDefault();
             create.mutate(
-              { name, base_currency: currency, initial_capital: capital },
+              { name, base_currency: currency, initial_capital: capital, allow_short: allowShort },
               {
                 onSuccess: (portfolio) => {
                   toast.success(`Opened ${portfolio.name}`);
@@ -109,6 +110,21 @@ function CreatePortfolioDialog({ onClose }: { onClose: () => void }) {
               )}
             </Field>
           </div>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={allowShort}
+              onChange={(event) => setAllowShort(event.target.checked)}
+            />
+            <span>
+              Allow short selling
+              <span className="block text-xs text-muted-foreground">
+                Sell more than you hold to open a short position. 150% of its value is held from
+                your cash as collateral. You can change this later.
+              </span>
+            </span>
+          </label>
           <FormError message={create.error ? errorMessage(create.error) : null} />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>

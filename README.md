@@ -29,7 +29,8 @@ only, and do not keep anything there you cannot afford to lose.
   optional shorting, and performance metrics. Every run is stored as a reproducible
   experiment.
 - **Paper trading**: market and limit orders, an order state machine with event
-  history, idempotent submission, positions and cash.
+  history, idempotent submission, positions and cash, and optional short selling with
+  cash collateral.
 - **Accounting**: a double-entry ledger behind every cash and position change, with a
   reconciliation endpoint.
 - **Risk**: historical, parametric and Monte Carlo Value-at-Risk and expected
@@ -72,8 +73,10 @@ not be used to handle real money.
 
 - **Single currency per portfolio.** An order for an instrument in another currency is
   rejected; FX conversion is not implemented.
-- **Long-only paper trading.** Sells are limited to the quantity held. (Backtests can
-  short, without borrow cost or margin.)
+- **Short selling is simplified.** It is off unless a portfolio enables it. Borrowing
+  is free and always available, and collateral is fixed when a short is opened: there
+  are no margin calls as the price moves (see ADR-021). Backtests can short too,
+  without borrow cost or margin.
 - **Paper fills are simplified**: the full quantity fills at the latest daily reference
   price, adjusted for slippage. There is no order book, partial fill or volume limit.
 - **Backtests cover one instrument**, on daily, weekly or monthly bars.
@@ -290,7 +293,8 @@ Re-running the same request on the same data gives the same result.
 
 **Orders.** `side` is `BUY` or `SELL`; `order_type` is `MARKET` (default) or `LIMIT`
 with a `limit_price`. Submitting returns `201` with the order. An order the paper
-broker refuses — not enough cash, nothing to sell, no usable price, wrong currency —
+broker refuses — not enough cash, nothing to sell, not enough margin, no usable price,
+wrong currency —
 is still created, with `status: REJECTED` and a `rejection_reason`, so always read
 `status`. A limit order that is not yet marketable is `OPEN` until it is filled by
 the worker (or by calling `/orders/process` yourself) or cancelled.
@@ -306,10 +310,22 @@ the newest stored daily candle is used instead, and if the newest price is older
 `PAPER_SLIPPAGE_BPS`, sells at the reference minus it, never beyond a limit price;
 `PAPER_COMMISSION_BPS` of notional is charged.
 
+**Short selling.** Create the portfolio with `"allow_short": true`, or switch it with
+`PATCH /portfolios/{id}`. A `SELL` for more than is held then sells the rest short: the
+position's `quantity` goes negative and the proceeds are credited to cash. Cash worth
+(1 + `PAPER_SHORT_MARGIN_RATE`, default 0.5) times each short's opening value is held
+as collateral: a short sale is refused if cash would fall below it, and purchases and
+withdrawals cannot spend it. The valuation reports it as `cash_reserved`. A `BUY`
+covers the short, and buying back is never refused for lack of cash. One order can
+close a position and open one on the other side (selling 15 while 10 are held leaves
+5 short). Turning `allow_short` off blocks new short sales only.
+
 **Ledger.** Each deposit, withdrawal and fill posts one balanced transaction (debits
-positive, credits negative, summing to zero) across `CASH`, `SECURITIES`,
+positive, credits negative, summing to zero) across `CASH`, `SECURITIES` (long
+holdings at cost), `SHORT_POSITIONS` (shares owed, at the price they were sold short),
 `CONTRIBUTED_CAPITAL`, `REALIZED_PNL` and `FEES`. `/ledger/balances` compares the
-ledger with the portfolio's cash and positions and reports `is_reconciled`.
+ledger with the portfolio's cash and positions, longs and shorts separately, and
+reports `is_reconciled`.
 
 ### Risk
 
@@ -365,6 +381,7 @@ Set in `.env` (see `.env.example`):
 | `MARKET_DATA_PROVIDER` | `yahoo` | `yahoo`, or `synthetic` for made-up but repeatable prices (development and tests; refused in production) |
 | `PAPER_COMMISSION_BPS` | `5` | Paper commission, basis points of notional |
 | `PAPER_SLIPPAGE_BPS` | `2` | Paper slippage, basis points of price |
+| `PAPER_SHORT_MARGIN_RATE` | `0.5` | Collateral held on top of a short's proceeds, as a fraction of its opening value |
 | `QUOTE_CACHE_TTL_SECONDS` | `60` | How long a reference quote is reused |
 | `QUOTE_MAX_AGE_DAYS` | `7` | Oldest price an order may fill against |
 

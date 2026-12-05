@@ -329,6 +329,17 @@ function usePortfolioMutation<TBody, TResult>(mutationFn: (body: TBody) => Promi
   });
 }
 
+export function useUpdatePortfolio(id: string) {
+  return usePortfolioMutation((body: Schemas["PortfolioUpdate"]) =>
+    unwrap(
+      api.PATCH("/api/v1/portfolios/{portfolio_id}", {
+        params: { path: { portfolio_id: id } },
+        body,
+      }),
+    ),
+  );
+}
+
 export function useMoveCash(id: string) {
   return usePortfolioMutation((body: Schemas["CashMovementCreate"]) =>
     unwrap(

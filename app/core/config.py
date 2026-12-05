@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     # Paper-trading fill model. Basis points of traded notional.
     paper_commission_bps: Decimal = Decimal("5")
     paper_slippage_bps: Decimal = Decimal("2")
+    # Short selling: cash equal to (1 + this rate) x the value of every short
+    # position, at the price it was opened at, is held back as collateral.
+    # 0.5 mirrors the US Regulation T initial margin of 150%.
+    paper_short_margin_rate: Decimal = Decimal("0.5")
     # Reference quotes: how long a fetched quote is reused, and how old the newest
     # available price may be before orders are rejected for lack of a usable price.
     quote_cache_ttl_seconds: int = 60
