@@ -40,7 +40,7 @@ def operation_id(route: APIRoute) -> str:
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
+    version="1.0.0",
     debug=settings.debug,
     lifespan=lifespan,
     generate_unique_id_function=operation_id,

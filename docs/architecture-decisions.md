@@ -143,3 +143,18 @@ start with this provider, so made-up prices cannot be mistaken for market data. 
 request that does not name a provider uses the configured one; naming a provider that
 is not configured is an error. One database should not be switched between providers,
 because the candle store keeps one bar per instrument, interval and day.
+
+## ADR-020: The database is hosted outside the API's platform
+
+The live demo's API runs on Render and its database on Neon. Render's free Postgres is
+deleted 30 days after it is created, so data on it could never outlive a month; Neon's
+free plan has no end date. Keeping the database separate also means the API host can
+change without moving data. The API reads one `DATABASE_URL` and needs nothing
+Neon-specific, with one exception handled in configuration: hosts hand out libpq URLs
+such as `?sslmode=require&channel_binding=require`, which SQLAlchemy would pass to
+asyncpg as arguments it does not accept, so `sslmode` becomes asyncpg's `ssl` and
+`channel_binding` is dropped (asyncpg still encrypts the connection). Use the direct
+address, not Neon's `-pooler` one: that pooler runs PgBouncer in transaction mode,
+which breaks asyncpg's prepared statements, and the API keeps its own small pool. Neon's
+free database pauses when idle, which adds a moment to the first request after a
+quiet spell; the free Render API sleeps on the same schedule, so users see one wait.

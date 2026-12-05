@@ -70,7 +70,7 @@ repository README.
 
 1. Import the repository in Vercel and set the **Root Directory** to `web`.
 2. Add the environment variable `API_BASE_URL`: the public address of the API, for
-   example `https://quanttrade-api.onrender.com`.
+   example `https://quanttrade-api-k8n6.onrender.com`.
 3. Deploy, then set the API's `FRONTEND_BASE_URL` (emailed links point there) and
    `CORS_ORIGINS` to the address Vercel gave the site.
 
