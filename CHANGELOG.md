@@ -7,6 +7,13 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
 
 ## [Unreleased]
 
+### Changed
+
+- Dependencies: pandas 3, pytest 9, pytest-asyncio 1, mypy 2 are now allowed (tested
+  together, and live Yahoo data through pandas 3 matches pandas 2); GitHub Actions
+  updated; `@testing-library/jest-dom` 8; `@types/node` 24 to match the Node runtime.
+  `sentry-sdk` stays on 2.x: 3.x removes an option the API passes.
+
 ## [1.0.0] - 2026-12-05
 
 First release, running at https://quanttrade-ten.vercel.app.
