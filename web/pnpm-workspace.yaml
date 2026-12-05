@@ -1,3 +1,9 @@
 allowBuilds:
   sharp: false
   unrs-resolver: false
+
+# Patched versions of indirect dependencies whose parents still pin vulnerable ones
+# (all through ESLint and the shadcn CLI, so development tooling, not shipped code).
+overrides:
+  cross-spawn@>=7.0.0 <7.1.1: ^7.1.1
+  minimatch@>=7.0.0 <11.0.8: ^11.0.8
