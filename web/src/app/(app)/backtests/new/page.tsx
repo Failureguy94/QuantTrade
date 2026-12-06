@@ -15,10 +15,14 @@ import {
   useInstruments,
   useRunBacktest,
   useStrategies,
+  useStrategyTypes,
   useStrategyVersions,
 } from "@/hooks/use-api";
 import { errorMessage } from "@/lib/api/client";
+import type { Instrument } from "@/lib/api/types";
 import { strategyLabel } from "@/lib/format";
+
+const MAX_BASKET = 20;
 
 function isoDate(date: Date): string {
   return date.toISOString().slice(0, 10);
@@ -69,16 +73,78 @@ function VersionSelect({
   );
 }
 
+function BasketPicker({
+  instruments,
+  selected,
+  onChange,
+}: {
+  instruments: Instrument[];
+  selected: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const currency = instruments.find((candidate) => candidate.id === selected[0])?.currency_code;
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">Instruments</legend>
+      <p className="text-xs text-muted-foreground">
+        Pick 2 to {MAX_BASKET} instruments priced in the same currency.
+        {currency ? ` This basket is in ${currency}.` : ""}
+      </p>
+      <div className="grid max-h-64 gap-1 overflow-auto rounded-lg border p-2 sm:grid-cols-2">
+        {instruments.map((candidate) => {
+          const checked = selected.includes(candidate.id);
+          const otherCurrency = Boolean(currency) && candidate.currency_code !== currency;
+          return (
+            <label
+              key={candidate.id}
+              className={`flex items-center gap-2 rounded px-1 py-0.5 text-sm ${otherCurrency ? "opacity-50" : ""}`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={!checked && (otherCurrency || selected.length >= MAX_BASKET)}
+                onChange={(event) =>
+                  onChange(
+                    event.target.checked
+                      ? [...selected, candidate.id]
+                      : selected.filter((id) => id !== candidate.id),
+                  )
+                }
+              />
+              <span>
+                <span className="font-medium">{candidate.symbol}</span>{" "}
+                <span className="text-muted-foreground">
+                  {candidate.exchange.mic}, {candidate.currency_code}
+                </span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
 export default function NewBacktestPage() {
-  const router = useRouter();
   const params = useSearchParams();
+  // Pages keep their state when revisited (cacheComponents), so start a fresh form
+  // whenever the link that opened it asks for a different strategy or instrument.
+  return <NewBacktestForm key={params.toString()} params={params} />;
+}
+
+function NewBacktestForm({ params }: { params: URLSearchParams }) {
+  const router = useRouter();
   const strategies = useStrategies();
+  const strategyTypes = useStrategyTypes();
   const instruments = useInstruments();
   const run = useRunBacktest();
 
   const [strategyId, setStrategyId] = useState(params.get("strategy") ?? "");
   const [versionId, setVersionId] = useState(params.get("version") ?? "");
   const [instrumentId, setInstrumentId] = useState(params.get("instrument") ?? "");
+  const [basketIds, setBasketIds] = useState<string[]>(
+    () => params.get("instruments")?.split(",").filter(Boolean) ?? [],
+  );
   const [start, setStart] = useState(() => yearsAgo(3));
   const [end, setEnd] = useState(() => isoDate(new Date()));
   const [interval, setInterval] = useState<"1d" | "1wk" | "1mo">("1d");
@@ -89,12 +155,17 @@ export default function NewBacktestPage() {
   const [allowShort, setAllowShort] = useState(false);
   const [fractional, setFractional] = useState(false);
 
-  if (strategies.isPending || instruments.isPending) return <LoadingRows rows={6} />;
+  if (strategies.isPending || instruments.isPending || strategyTypes.isPending) {
+    return <LoadingRows rows={6} />;
+  }
   if (strategies.isError) {
     return <ErrorState error={strategies.error} onRetry={() => strategies.refetch()} />;
   }
   if (instruments.isError) {
     return <ErrorState error={instruments.error} onRetry={() => instruments.refetch()} />;
+  }
+  if (strategyTypes.isError) {
+    return <ErrorState error={strategyTypes.error} onRetry={() => strategyTypes.refetch()} />;
   }
   if (strategies.data.items.length === 0) {
     return (
@@ -102,7 +173,7 @@ export default function NewBacktestPage() {
         <PageHeader back={{ href: "/backtests", label: "Backtests" }} title="New backtest" />
         <EmptyState
           title="Create a strategy first"
-          description="A backtest runs one version of a strategy on one instrument."
+          description="A backtest runs one version of a strategy on one instrument, or on a basket."
           action={
             <Link href="/strategies" className={buttonVariants()}>
               Go to strategies
@@ -121,14 +192,21 @@ export default function NewBacktestPage() {
     instruments.data.items[0];
   const resolvedVersion = versionId || strategy.latest_version?.id || "";
   const datesValid = start < end;
+  const isBasket =
+    strategyTypes.data.find((type) => type.type === strategy.strategy_type)?.universe === "BASKET";
+  const basket = instruments.data.items.filter((candidate) => basketIds.includes(candidate.id));
+  const currency = isBasket ? basket[0]?.currency_code : instrument?.currency_code;
+  const subjectReady = isBasket ? basket.length >= 2 : Boolean(instrument);
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!instrument || !resolvedVersion || !datesValid) return;
+    if (!subjectReady || !resolvedVersion || !datesValid) return;
     run.mutate(
       {
         strategy_version_id: resolvedVersion,
-        instrument_id: instrument.id,
+        ...(isBasket
+          ? { instrument_ids: basket.map((candidate) => candidate.id) }
+          : { instrument_id: instrument?.id }),
         start,
         end,
         interval,
@@ -136,7 +214,7 @@ export default function NewBacktestPage() {
         commission_bps: commission,
         slippage_bps: slippage,
         position_size: String(Number(positionSize) / 100),
-        allow_short: allowShort,
+        allow_short: allowShort && !isBasket,
         fractional_shares: fractional,
       },
       { onSuccess: (experiment) => router.push(`/backtests/${experiment.id}`) },
@@ -180,22 +258,30 @@ export default function NewBacktestPage() {
               value={resolvedVersion}
               onChange={setVersionId}
             />
-            <Field label="Instrument">
-              {(props) => (
-                <NativeSelect
-                  {...props}
-                  value={instrument?.id ?? ""}
-                  onChange={(event) => setInstrumentId(event.target.value)}
-                >
-                  {instruments.data.items.map((candidate) => (
-                    <option key={candidate.id} value={candidate.id}>
-                      {candidate.symbol} · {candidate.name} ({candidate.exchange.mic},{" "}
-                      {candidate.currency_code})
-                    </option>
-                  ))}
-                </NativeSelect>
-              )}
-            </Field>
+            {isBasket ? (
+              <BasketPicker
+                instruments={instruments.data.items}
+                selected={basket.map((candidate) => candidate.id)}
+                onChange={setBasketIds}
+              />
+            ) : (
+              <Field label="Instrument">
+                {(props) => (
+                  <NativeSelect
+                    {...props}
+                    value={instrument?.id ?? ""}
+                    onChange={(event) => setInstrumentId(event.target.value)}
+                  >
+                    {instruments.data.items.map((candidate) => (
+                      <option key={candidate.id} value={candidate.id}>
+                        {candidate.symbol} · {candidate.name} ({candidate.exchange.mic},{" "}
+                        {candidate.currency_code})
+                      </option>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
+            )}
             <div className="grid grid-cols-2 gap-4">
               <Field label="From">
                 {(props) => (
@@ -241,7 +327,7 @@ export default function NewBacktestPage() {
             <CardTitle>Execution</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <Field label={`Starting capital (${instrument?.currency_code ?? ""})`}>
+            <Field label={`Starting capital${currency ? ` (${currency})` : ""}`}>
               {(props) => (
                 <Input
                   {...props}
@@ -284,7 +370,10 @@ export default function NewBacktestPage() {
                 )}
               </Field>
             </div>
-            <Field label="Position size (% of equity)">
+            <Field
+              label="Position size (% of equity)"
+              hint={isBasket ? "Invested at each rebalance; the rest stays in cash." : undefined}
+            >
               {(props) => (
                 <Input
                   {...props}
@@ -298,21 +387,27 @@ export default function NewBacktestPage() {
                 />
               )}
             </Field>
-            <label className="flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-1"
-                checked={allowShort}
-                onChange={(event) => setAllowShort(event.target.checked)}
-              />
-              <span>
-                Allow short selling
-                <span className="block text-xs text-muted-foreground">
-                  Sell signals open a short position instead of going to cash. No borrow cost is
-                  charged.
+            {isBasket ? (
+              <p className="text-xs text-muted-foreground">
+                Basket strategies are long-only.
+              </p>
+            ) : (
+              <label className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={allowShort}
+                  onChange={(event) => setAllowShort(event.target.checked)}
+                />
+                <span>
+                  Allow short selling
+                  <span className="block text-xs text-muted-foreground">
+                    Sell signals open a short position instead of going to cash. No borrow cost is
+                    charged.
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+            )}
             <label className="flex items-start gap-2 text-sm">
               <input
                 type="checkbox"
@@ -332,7 +427,10 @@ export default function NewBacktestPage() {
 
         <div className="space-y-4 lg:col-span-2">
           <FormError message={run.error ? errorMessage(run.error) : null} />
-          <Button type="submit" disabled={run.isPending || !datesValid || !resolvedVersion}>
+          <Button
+            type="submit"
+            disabled={run.isPending || !datesValid || !resolvedVersion || !subjectReady}
+          >
             {run.isPending ? <Spinner /> : null}
             Run backtest
           </Button>

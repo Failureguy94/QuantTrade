@@ -1,15 +1,23 @@
 """Built-in strategy catalogue: parameter validation and signal generation.
 
-A strategy maps a series of closing prices to a *target exposure* per bar:
-``1`` (long), ``0`` (flat) or ``-1`` (short). The value at index ``i`` may only
-depend on prices at indices ``<= i``. The engine acts on it at the open of bar
-``i + 1``, so no signal can ever trade on information from its own future
-(architecture rule 6).
+There are two kinds of strategy (``universe``):
+
+* ``SINGLE`` strategies trade one instrument. They map a series of closing prices
+  to a *target exposure* per bar: ``1`` (long), ``0`` (flat) or ``-1`` (short).
+* ``BASKET`` strategies trade several instruments at once (ADR-024). They map a
+  matrix of closing prices (bars x instruments) to *target weights*: the share of
+  equity each instrument should hold after a rebalance. A row of NaN means "do
+  not rebalance on this bar"; weights are never negative and sum to at most 1,
+  the rest staying in cash.
+
+Either way, the value at index ``i`` may only depend on prices at indices
+``<= i``. The engine acts on it at the open of bar ``i + 1``, so no signal can
+ever trade on information from its own future (architecture rule 6).
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -66,6 +74,37 @@ class MeanReversionParams(StrategyParams):
         return self
 
 
+class BasketParams(StrategyParams):
+    rebalance_every: int = Field(
+        default=21,
+        ge=1,
+        le=1000,
+        description="Bars between rebalances (21 daily bars is about a month)",
+    )
+
+
+class EqualWeightParams(BasketParams):
+    """Only the rebalance schedule."""
+
+
+class MomentumRotationParams(BasketParams):
+    lookback: int = Field(default=126, ge=1, le=2000, description="Return lookback in bars")
+    top_n: int = Field(
+        default=1, ge=1, le=50, description="How many of the strongest instruments to hold"
+    )
+    require_positive: bool = Field(
+        default=True,
+        description="Hold an instrument only if its lookback return is positive; "
+        "its share stays in cash otherwise",
+    )
+
+
+class InverseVolatilityParams(BasketParams):
+    lookback: int = Field(
+        default=63, ge=2, le=2000, description="Bars of returns to measure volatility over"
+    )
+
+
 def _buy_and_hold(closes: np.ndarray, params: BuyAndHoldParams) -> np.ndarray:
     return np.ones(len(closes), dtype=np.int8)
 
@@ -119,6 +158,56 @@ def _mean_reversion(closes: np.ndarray, params: MeanReversionParams) -> np.ndarr
     return signal
 
 
+def _schedule(bars: int, first: int, every: int) -> np.ndarray:
+    """Indices of the rebalance bars: ``first`` (the first bar with enough history)
+    and every ``every`` bars after it."""
+    if first >= bars:
+        return np.array([], dtype=np.int64)
+    return np.arange(first, bars, every)
+
+
+def _no_rebalances(closes: np.ndarray) -> np.ndarray:
+    return np.full(closes.shape, np.nan, dtype=np.float64)
+
+
+def _equal_weight(closes: np.ndarray, params: EqualWeightParams) -> np.ndarray:
+    weights = _no_rebalances(closes)
+    weights[_schedule(len(closes), 0, params.rebalance_every)] = 1.0 / closes.shape[1]
+    return weights
+
+
+def _momentum_rotation(closes: np.ndarray, params: MomentumRotationParams) -> np.ndarray:
+    weights = _no_rebalances(closes)
+    held = min(params.top_n, closes.shape[1])
+    for i in _schedule(len(closes), params.lookback, params.rebalance_every):
+        trailing = closes[i] / closes[i - params.lookback] - 1.0
+        # Strongest first; equal returns keep the order the instruments were given in.
+        ranked = np.argsort(-trailing, kind="stable")[:held]
+        if params.require_positive:
+            ranked = ranked[trailing[ranked] > 0]
+        row = np.zeros(closes.shape[1])
+        row[ranked] = 1.0 / held
+        weights[i] = row
+    return weights
+
+
+def _inverse_volatility(closes: np.ndarray, params: InverseVolatilityParams) -> np.ndarray:
+    weights = _no_rebalances(closes)
+    returns = closes[1:] / closes[:-1] - 1.0  # returns[t] ends at bar t + 1
+    for i in _schedule(len(closes), params.lookback, params.rebalance_every):
+        window = returns[i - params.lookback : i]
+        volatility = np.std(window, axis=0, ddof=1)
+        usable = np.isfinite(volatility) & (volatility > 0)
+        if not usable.any():
+            continue  # nothing measurable: keep the current holdings
+        inverse = np.where(usable, 1.0 / np.where(usable, volatility, 1.0), 0.0)
+        weights[i] = inverse / inverse.sum()
+    return weights
+
+
+Universe = Literal["SINGLE", "BASKET"]
+
+
 @dataclass(frozen=True)
 class StrategyDefinition:
     strategy_type: str
@@ -126,6 +215,7 @@ class StrategyDefinition:
     description: str
     params_model: type[StrategyParams]
     generate: Callable[[np.ndarray, Any], np.ndarray]
+    universe: Universe = "SINGLE"
 
     def parameter_schema(self) -> dict[str, Any]:
         return self.params_model.model_json_schema()
@@ -175,6 +265,41 @@ STRATEGY_REGISTRY: dict[str, StrategyDefinition] = {
             params_model=MeanReversionParams,
             generate=_mean_reversion,
         ),
+        StrategyDefinition(
+            strategy_type="EQUAL_WEIGHT",
+            name="Equal-weight basket",
+            description=(
+                "Holds every instrument in the basket with the same share of equity, "
+                "rebalanced back to equal shares every rebalance_every bars."
+            ),
+            params_model=EqualWeightParams,
+            generate=_equal_weight,
+            universe="BASKET",
+        ),
+        StrategyDefinition(
+            strategy_type="MOMENTUM_ROTATION",
+            name="Momentum rotation",
+            description=(
+                "At each rebalance, holds the top_n instruments with the highest "
+                "lookback return, in equal shares. With require_positive, an instrument "
+                "that has fallen over the lookback is not held and its share stays in cash."
+            ),
+            params_model=MomentumRotationParams,
+            generate=_momentum_rotation,
+            universe="BASKET",
+        ),
+        StrategyDefinition(
+            strategy_type="INVERSE_VOLATILITY",
+            name="Inverse volatility (naive risk parity)",
+            description=(
+                "Weights each instrument by the inverse of its volatility over the "
+                "lookback, so calmer instruments get larger shares and each contributes "
+                "similar risk. Ignores correlations between them."
+            ),
+            params_model=InverseVolatilityParams,
+            generate=_inverse_volatility,
+            universe="BASKET",
+        ),
     )
 }
 
@@ -214,8 +339,25 @@ def generate_signals(
 ) -> np.ndarray:
     """Return the target exposure (-1, 0, 1) for every bar of ``closes``."""
     definition = get_strategy_definition(strategy_type)
+    if definition.universe != "SINGLE":
+        raise ValueError(f"{definition.strategy_type} trades a basket; use generate_weights")
     params = definition.params_model.model_validate(parameters or {})
     prices = np.asarray(closes, dtype=np.float64)
     if prices.ndim != 1:
         raise ValueError("closes must be a one-dimensional price series")
+    return definition.generate(prices, params)
+
+
+def generate_weights(
+    strategy_type: str, parameters: dict[str, Any] | None, closes: np.ndarray
+) -> np.ndarray:
+    """Return target weights (bars x instruments) for a basket strategy, with NaN
+    rows on bars that do not rebalance."""
+    definition = get_strategy_definition(strategy_type)
+    if definition.universe != "BASKET":
+        raise ValueError(f"{definition.strategy_type} trades one instrument; use generate_signals")
+    params = definition.params_model.model_validate(parameters or {})
+    prices = np.asarray(closes, dtype=np.float64)
+    if prices.ndim != 2 or prices.shape[1] < 2:
+        raise ValueError("closes must be a bars x instruments matrix with two or more columns")
     return definition.generate(prices, params)

@@ -1,8 +1,10 @@
 "use client";
 
-import { CheckCircle2, XCircle } from "lucide-react";
+import { CheckCircle2, RefreshCw, XCircle } from "lucide-react";
+import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingRows } from "@/components/states";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
@@ -12,9 +14,25 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useInstruments, useLedger, useLedgerBalances, useTrades } from "@/hooks/use-api";
+import {
+  useApplyCorporateActions,
+  useCorporateActions,
+  useInstruments,
+  useLedger,
+  useLedgerBalances,
+  useTrades,
+} from "@/hooks/use-api";
+import { errorMessage } from "@/lib/api/client";
 import type { Portfolio } from "@/lib/api/types";
-import { formatDateTime, formatMoney, formatNumber, humanize, toNumber } from "@/lib/format";
+import { describeCorporateAction } from "@/lib/corporate-actions";
+import {
+  formatDate,
+  formatDateTime,
+  formatMoney,
+  formatNumber,
+  humanize,
+  toNumber,
+} from "@/lib/format";
 
 function Check({ ok, children }: { ok: boolean; children: React.ReactNode }) {
   const Icon = ok ? CheckCircle2 : XCircle;
@@ -86,6 +104,96 @@ export function PortfolioTrades({ portfolio }: { portfolio: Portfolio }) {
         </TableBody>
       </Table>
     </div>
+  );
+}
+
+export function PortfolioCorporateActions({ portfolio }: { portfolio: Portfolio }) {
+  const actions = useCorporateActions(portfolio.id);
+  const apply = useApplyCorporateActions(portfolio.id);
+  const currency = portfolio.base_currency;
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-4">
+        <div className="space-y-1.5">
+          <CardTitle>Dividends and splits</CardTitle>
+          <CardDescription>
+            Applied to the shares held at the start of each ex-date. A short position pays the
+            dividend. Checked every few hours.
+          </CardDescription>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={apply.isPending}
+          onClick={() =>
+            apply.mutate(undefined, {
+              onSuccess: () => toast.success("Dividends and splits are up to date"),
+              onError: (error) => toast.error(errorMessage(error)),
+            })
+          }
+        >
+          <RefreshCw className={`size-4 ${apply.isPending ? "animate-spin" : ""}`} aria-hidden />
+          Check now
+        </Button>
+      </CardHeader>
+      <CardContent>
+        {actions.isPending ? (
+          <LoadingRows rows={2} />
+        ) : actions.isError ? (
+          <ErrorState error={actions.error} onRetry={() => actions.refetch()} />
+        ) : actions.data.length === 0 ? (
+          <EmptyState
+            title="No dividends or splits yet"
+            description="They appear here once an instrument you held goes ex-dividend or splits."
+          />
+        ) : (
+          <div className="overflow-x-auto rounded-lg border">
+            <Table aria-label="Dividends and splits">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Ex-date</TableHead>
+                  <TableHead>Action</TableHead>
+                  <TableHead className="text-right">Shares held</TableHead>
+                  <TableHead className="text-right">Cash</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {actions.data.map((entry) => {
+                  const amount = toNumber(entry.amount) ?? 0;
+                  return (
+                    <TableRow key={entry.id}>
+                      <TableCell className="whitespace-nowrap">{formatDate(entry.ex_date)}</TableCell>
+                      <TableCell>
+                        <span className="font-medium">
+                          {entry.symbol} {humanize(entry.kind).toLowerCase()}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {describeCorporateAction(entry)}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatNumber(entry.quantity, 4)}
+                      </TableCell>
+                      <TableCell
+                        className={`text-right tabular-nums ${amount < 0 ? "text-destructive" : ""}`}
+                      >
+                        {entry.kind === "SPLIT" ? "—" : formatMoney(amount, currency)}
+                        {entry.kind === "DIVIDEND" && entry.currency_code !== currency ? (
+                          <span className="block text-xs text-muted-foreground">
+                            at {Number(entry.fx_rate)} {currency}/{entry.currency_code}
+                          </span>
+                        ) : null}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

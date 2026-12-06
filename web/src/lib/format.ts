@@ -87,6 +87,9 @@ const STRATEGY_LABELS: Record<string, string> = {
   SMA_CROSSOVER: "SMA crossover",
   MOMENTUM: "Momentum",
   MEAN_REVERSION: "Mean reversion",
+  EQUAL_WEIGHT: "Equal weight",
+  MOMENTUM_ROTATION: "Momentum rotation",
+  INVERSE_VOLATILITY: "Inverse volatility",
 };
 
 /** Short display name of a strategy type; unknown types fall back to their code. */

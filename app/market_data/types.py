@@ -2,7 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -89,3 +89,26 @@ class OHLCVRecord:
     def __post_init__(self) -> None:
         if self.timestamp.tzinfo is None:
             raise ValueError(f"Timestamp must be timezone-aware (UTC), got naive {self.timestamp}")
+
+
+class CorporateActionKind(StrEnum):
+    DIVIDEND = "DIVIDEND"
+    SPLIT = "SPLIT"
+
+
+@dataclass(frozen=True)
+class CorporateActionRecord:
+    """A dividend or split, as it applied to shareholders on ``ex_date``.
+
+    ``value`` is the cash paid per share in the instrument's currency for a
+    dividend, as it was paid (not adjusted for later splits), or new shares per
+    old share for a split (4 for a 4-for-1 split, 0.1 for a 1-for-10 reverse split).
+    """
+
+    ex_date: date
+    kind: CorporateActionKind
+    value: Decimal
+
+    def __post_init__(self) -> None:
+        if not self.value.is_finite() or self.value <= 0:
+            raise ValueError(f"Corporate action value must be positive, got {self.value}")

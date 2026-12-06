@@ -7,10 +7,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+MAX_BASKET_INSTRUMENTS = 20
+
 
 class BacktestRequest(BaseModel):
     strategy_version_id: uuid.UUID
-    instrument_id: uuid.UUID
+    instrument_id: uuid.UUID | None = Field(
+        default=None, description="The instrument, for a single-instrument strategy"
+    )
+    instrument_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=MAX_BASKET_INSTRUMENTS,
+        description="The basket, for a basket strategy (2 to 20 instruments, one currency)",
+    )
     start: date = Field(..., description="First session to include (UTC date)")
     end: date = Field(..., description="Last session to include (UTC date)")
     interval: Literal["1d", "1wk", "1mo"] = "1d"
@@ -40,6 +50,16 @@ class BacktestRequest(BaseModel):
     def start_before_end(self) -> "BacktestRequest":
         if self.start >= self.end:
             raise ValueError("start must be before end")
+        return self
+
+    @model_validator(mode="after")
+    def one_instrument_or_a_basket(self) -> "BacktestRequest":
+        if (self.instrument_id is None) == (self.instrument_ids is None):
+            raise ValueError("give either instrument_id or instrument_ids, not both")
+        if self.instrument_ids is not None and len(set(self.instrument_ids)) != len(
+            self.instrument_ids
+        ):
+            raise ValueError("instrument_ids must not repeat an instrument")
         return self
 
 

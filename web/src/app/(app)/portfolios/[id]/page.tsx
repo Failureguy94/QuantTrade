@@ -5,7 +5,11 @@ import { useParams } from "next/navigation";
 import { useState } from "react";
 
 import { PageHeader } from "@/components/page-header";
-import { PortfolioLedger, PortfolioTrades } from "@/components/portfolio/ledger";
+import {
+  PortfolioCorporateActions,
+  PortfolioLedger,
+  PortfolioTrades,
+} from "@/components/portfolio/ledger";
 import { PortfolioOrders } from "@/components/portfolio/orders";
 import { CashDialog, PortfolioOverview } from "@/components/portfolio/overview";
 import { ErrorState, LoadingRows } from "@/components/states";
@@ -55,8 +59,9 @@ export default function PortfolioPage() {
         <TabsContent value="orders" className="pt-4">
           <PortfolioOrders portfolio={data} />
         </TabsContent>
-        <TabsContent value="trades" className="pt-4">
+        <TabsContent value="trades" className="space-y-6 pt-4">
           <PortfolioTrades portfolio={data} />
+          <PortfolioCorporateActions portfolio={data} />
         </TabsContent>
         <TabsContent value="ledger" className="pt-4">
           <PortfolioLedger portfolio={data} />

@@ -28,7 +28,7 @@ import {
   useRiskReports,
 } from "@/hooks/use-api";
 import { errorMessage } from "@/lib/api/client";
-import { type RiskReport, backtestConfiguration, riskResults } from "@/lib/api/types";
+import { type RiskReport, backtestConfiguration, backtestSubject, riskResults } from "@/lib/api/types";
 import { formatDateTime, formatMoney, formatPercent, humanize, strategyLabel } from "@/lib/format";
 
 type Method = "HISTORICAL" | "PARAMETRIC" | "MONTE_CARLO";
@@ -124,7 +124,7 @@ export default function RiskPage() {
     const experiment = experiments.data?.items.find((candidate) => candidate.id === id);
     if (!experiment) return "Deleted backtest";
     const config = backtestConfiguration(experiment);
-    return `${strategyLabel(config.strategy.type)} v${config.strategy.version} on ${config.instrument.symbol}`;
+    return `${strategyLabel(config.strategy.type)} v${config.strategy.version} on ${backtestSubject(config)}`;
   };
   const portfolioLabel = (id: string | null) =>
     portfolioItems.find((candidate) => candidate.id === id)?.name ?? "Deleted portfolio";

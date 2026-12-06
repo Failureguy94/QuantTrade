@@ -9,6 +9,26 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
 
 ### Added
 
+- Dividends and splits on paper positions. The worker fetches them for every traded
+  instrument every `CORPORATE_ACTIONS_INTERVAL_SECONDS` (default 6 hours) and applies
+  each once to the shares held at the start of the ex-date, worked out from the
+  portfolio's trades. Dividends are credited to cash through a new `DIVIDENDS` ledger
+  account, converted at the exchange rate, and charged to short positions. Splits
+  multiply the shares and keep the book cost, and working orders from before the split
+  are restated. New endpoints `GET /portfolios/{id}/corporate-actions` and
+  `POST /portfolios/{id}/corporate-actions/apply`. Yahoo's split-adjusted dividends are
+  restated as paid. The web app lists them under Trades, with a button to check now
+  (ADR-025).
+
+- Basket backtests over 2 to 20 instruments in one currency: a request gives
+  `instrument_ids` instead of `instrument_id`. Three basket strategies rebalance every
+  `rebalance_every` bars: `EQUAL_WEIGHT`, `MOMENTUM_ROTATION` and `INVERSE_VOLATILITY`
+  (naive risk parity). Bars are aligned to the dates every instrument traded; results
+  report fills, per-instrument holdings and an equal-weight buy-and-hold benchmark.
+  `/strategies/types` gains `universe`. In the web app, basket strategies pick their
+  instruments from a list and their runs show rebalances and fills. Engine version
+  1.1.0 (ADR-024).
+
 - Partial fills limited by traded volume. A portfolio's fills in one instrument against
   the same daily bar may take up to `PAPER_VOLUME_PARTICIPATION` (default 10%) of its
   volume; the rest of a larger order stays `PARTIALLY_FILLED` and the worker fills it as
@@ -42,6 +62,13 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
   together, and live Yahoo data through pandas 3 matches pandas 2); GitHub Actions
   updated; `@testing-library/jest-dom` 8; `@types/node` 24 to match the Node runtime.
   `sentry-sdk` stays on 2.x: 3.x removes an option the API passes.
+- The test suite refuses to run against a database that is not local, and stops if its
+  isolated schema is not the one in use, because its clean-up drops every table.
+
+### Fixed
+
+- The new-backtest form kept its earlier selections when opened again from a
+  "Backtest this" or "Run again" link, so it could run the wrong strategy.
 
 ## [1.0.0] - 2026-12-05
 

@@ -6,8 +6,9 @@ from app.models.identity import (
     RefreshToken,
     User,
 )
-from app.models.market_data import FxRate, MarketDataCandle
+from app.models.market_data import CorporateAction, FxRate, MarketDataCandle
 from app.models.portfolio import (
+    CorporateActionEntry,
     EquitySnapshot,
     LedgerEntry,
     LedgerTransaction,
@@ -29,6 +30,7 @@ __all__ = [
     "ProviderSymbol",
     "MarketDataCandle",
     "FxRate",
+    "CorporateAction",
     "Strategy",
     "StrategyVersion",
     "Experiment",
@@ -43,4 +45,5 @@ __all__ = [
     "OrderEvent",
     "LedgerTransaction",
     "LedgerEntry",
+    "CorporateActionEntry",
 ]

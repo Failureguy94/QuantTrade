@@ -23,6 +23,7 @@ import {
   type BacktestMetrics,
   type Experiment,
   backtestConfiguration,
+  backtestSubject,
   backtestResults,
 } from "@/lib/api/types";
 import { formatDate, formatPercent, formatRatio, strategyLabel } from "@/lib/format";
@@ -52,7 +53,7 @@ const ROWS: Row[] = [
 
 function label(experiment: Experiment, index: number): string {
   const config = backtestConfiguration(experiment);
-  return `${index + 1}. ${strategyLabel(config.strategy.type)} v${config.strategy.version} · ${config.instrument.symbol}`;
+  return `${index + 1}. ${strategyLabel(config.strategy.type)} v${config.strategy.version} · ${backtestSubject(config)}`;
 }
 
 function bestIndex(values: (number | null)[], better: Row["better"]): number | null {

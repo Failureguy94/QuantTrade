@@ -18,6 +18,8 @@ Accounts
 ``FX_PNL``               income  — the part of a realised gain or loss on a position
                                    in another currency that came from the exchange
                                    rate moving, not the price
+``DIVIDENDS``            income  — dividends received on long positions (credits) and
+                                   paid on short ones (debits)
 ``FEES``                 expense — commissions paid
 
 Callers must hold the portfolio row lock (``SELECT ... FOR UPDATE``) while
@@ -45,6 +47,7 @@ class LedgerAccount(StrEnum):
     CONTRIBUTED_CAPITAL = "CONTRIBUTED_CAPITAL"
     REALIZED_PNL = "REALIZED_PNL"
     FX_PNL = "FX_PNL"
+    DIVIDENDS = "DIVIDENDS"
     FEES = "FEES"
 
 
@@ -53,6 +56,8 @@ class LedgerKind(StrEnum):
     WITHDRAWAL = "WITHDRAWAL"
     TRADE_BUY = "TRADE_BUY"
     TRADE_SELL = "TRADE_SELL"
+    DIVIDEND = "DIVIDEND"
+    CORPORATE_ACTION = "CORPORATE_ACTION"
 
 
 class LedgerImbalanceError(RuntimeError):

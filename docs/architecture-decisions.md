@@ -174,8 +174,8 @@ short's value must stay in the account, so opening a short needs half its value 
 cash. Each short is valued at its opening price, not marked to market, so the reserve
 only changes when shorts are opened or covered and checking an order needs no prices
 for the rest of the portfolio. The cost is realism: there are no maintenance margin
-calls or forced buy-ins, borrowing is always available and free, and dividends on
-borrowed shares are not charged. Buying to cover is never refused for lack of cash,
+calls or forced buy-ins, borrowing is always available and free (dividends on
+borrowed shares are charged since ADR-025). Buying to cover is never refused for lack of cash,
 even if that leaves cash negative, because refusing would trap the account in its
 riskiest position. Short selling is off by default because it changes what a SELL can
 do; switching it off later blocks new short sales but never prevents covering.
@@ -232,3 +232,73 @@ what has filled is kept: rejecting it would misstate an order that did trade. Or
 that have not filled at all are rejected as before. The model stays simple on purpose:
 there is no order book, the price does not move with the order's size (slippage is
 still fixed), and an order waiting for volume holds no cash.
+
+## ADR-024: Basket backtests rebalance to target weights on a fixed schedule
+
+Strategies that trade several instruments at once (equal weight, momentum rotation,
+risk parity) do not fit the single-instrument signal of -1, 0 or 1. Basket strategies
+instead return target weights per instrument, on the bars they rebalance, and a
+separate engine turns them into trades; the single-instrument engine and its results
+are unchanged. Each strategy type declares its `universe`, so a request names one
+instrument or a list, and a mismatch is refused before anything runs.
+
+Rebalancing is every `rebalance_every` bars from the first bar with enough history,
+counted in bars rather than calendar months so the same parameters work on daily,
+weekly and monthly bars and results do not depend on holiday calendars. The weights
+use closes up to the rebalance bar and trade at the next open, as single-instrument
+signals do. Target quantities come from the equity at that open; sells go first so
+their cash funds the buys, and a buy that costs would push past the remaining cash is
+trimmed. Basket strategies are long-only and hold the rest in cash.
+
+All instruments must be in one currency: mixing them needs exchange-rate history in
+the simulation (ADR-022 converts paper trades, not backtests), which is left for
+later. Bars are aligned to the dates every instrument traded. Carrying the last price
+forward over another market's holiday would let a strategy trade on a stale price, so
+those dates are dropped and the results say how many. Rebalancing adds to and trims
+positions rather than opening and closing them, so results report fills and holdings
+instead of round trips, and trade-based statistics such as win rate do not apply. The
+benchmark is the same basket in equal shares, bought on the first bar and never
+rebalanced, which shows what the rebalancing itself added. Inverse volatility ignores
+correlations; a full equal-risk-contribution model would need a covariance estimate
+and an optimiser, for a difference that is small with few instruments.
+
+## ADR-025: Dividends and splits are applied to paper positions on the ex-date
+
+Positions used to ignore corporate actions. A split made a holding look like a 75%
+loss against the new price, and dividends never arrived, so a paper portfolio drifted
+away from what the same trades would have earned. The worker now fetches dividends and
+splits for every instrument a portfolio has traded, every
+`CORPORATE_ACTIONS_INTERVAL_SECONDS`, stores them in `corporate_actions`, and applies
+each once to every portfolio that held the instrument at the start of the ex-date in
+the exchange's time zone. `POST /portfolios/{id}/corporate-actions/apply` does the
+same for one portfolio on demand.
+
+The position on the ex-date is rebuilt from the portfolio's trades rather than read
+from the current position. Actions can arrive days late (the provider publishes
+after the fact, the worker runs every few hours, the API may be down), and by then the
+position may have been sold; the shares held on the ex-date are what entitles the
+holder, so a position sold since still receives its dividend. Earlier splits are
+applied to what was held when they took effect, so the count is always in the shares
+of the date. Splits sort before dividends on the same date, because the dividend is
+then quoted per post-split share.
+
+A dividend credits cash with shares x amount per share, converted at the current
+exchange rate, against a new `DIVIDENDS` income account; a short position pays it
+instead (it is debited), as a short seller must pay the lender. It is booked on the
+ex-date rather than the payment date: tracking a receivable for the weeks in between
+would add an account and a second job for no difference in total return. Withholding
+tax is not deducted. A split multiplies the shares held on the ex-date by the ratio
+and leaves the book cost alone, so the average price falls in proportion and the
+ledger needs no entry. Shares bought after the ex-date are already post-split, which
+is why the new quantity is the current quantity plus the ex-date holding x (ratio -
+1), not the current quantity x ratio. Orders still working from before the split are
+restated in post-split shares and prices, with an order event recording it.
+
+Yahoo reports past dividends divided by every split since (AAPL's 0.77 dividend of
+February 2020 now appears as 0.1925), so the adapter fetches up to the present and
+multiplies each dividend back by the later splits. The first report of an action is
+kept and later restatements are ignored, because what was paid does not change.
+`corporate_action_entries` holds one row per action and portfolio, which makes
+applying idempotent. Spin-offs, mergers, rights issues and special distributions in
+shares are not handled. Backtests are unaffected: they already use split- and
+dividend-adjusted prices.

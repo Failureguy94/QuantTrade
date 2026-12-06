@@ -43,7 +43,16 @@ async def test_strategy_type_catalogue(async_client: AsyncClient, auth_headers):
     response = await async_client.get(f"{BASE}/types", headers=auth_headers)
     assert response.status_code == 200
     types = {item["type"]: item for item in response.json()}
-    assert set(types) == {"BUY_AND_HOLD", "SMA_CROSSOVER", "MOMENTUM", "MEAN_REVERSION"}
+    single = {"BUY_AND_HOLD", "SMA_CROSSOVER", "MOMENTUM", "MEAN_REVERSION"}
+    basket = {"EQUAL_WEIGHT", "MOMENTUM_ROTATION", "INVERSE_VOLATILITY"}
+    assert set(types) == single | basket
+    assert {name for name, item in types.items() if item["universe"] == "BASKET"} == basket
+    assert types["MOMENTUM_ROTATION"]["default_parameters"] == {
+        "rebalance_every": 21,
+        "lookback": 126,
+        "top_n": 1,
+        "require_positive": True,
+    }
     sma = types["SMA_CROSSOVER"]
     assert sma["default_parameters"] == {"fast_window": 20, "slow_window": 50}
     assert set(sma["parameter_schema"]["properties"]) == {"fast_window", "slow_window"}

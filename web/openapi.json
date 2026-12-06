@@ -129,9 +129,35 @@
             "title": "Initial Capital"
           },
           "instrument_id": {
-            "format": "uuid",
-            "title": "Instrument Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The instrument, for a single-instrument strategy",
+            "title": "Instrument Id"
+          },
+          "instrument_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The basket, for a basket strategy (2 to 20 instruments, one currency)",
+            "title": "Instrument Ids"
           },
           "interval": {
             "default": "1d",
@@ -208,7 +234,6 @@
         },
         "required": [
           "strategy_version_id",
-          "instrument_id",
           "start",
           "end"
         ],
@@ -255,6 +280,79 @@
           "amount"
         ],
         "title": "CashMovementCreate",
+        "type": "object"
+      },
+      "CorporateActionEntryRead": {
+        "description": "A dividend or split applied to the portfolio.",
+        "properties": {
+          "amount": {
+            "description": "Cash received (negative: paid on a short) in the portfolio's currency",
+            "title": "Amount",
+            "type": "string"
+          },
+          "applied_at": {
+            "format": "date-time",
+            "title": "Applied At",
+            "type": "string"
+          },
+          "currency_code": {
+            "description": "The instrument's currency",
+            "title": "Currency Code",
+            "type": "string"
+          },
+          "ex_date": {
+            "format": "date",
+            "title": "Ex Date",
+            "type": "string"
+          },
+          "fx_rate": {
+            "title": "Fx Rate",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "instrument_id": {
+            "format": "uuid",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "DIVIDEND or SPLIT",
+            "title": "Kind",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "Shares held at the start of the ex-date",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "value": {
+            "description": "Cash per share in currency_code for a dividend; new shares per old share for a split",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "instrument_id",
+          "symbol",
+          "kind",
+          "ex_date",
+          "value",
+          "currency_code",
+          "quantity",
+          "amount",
+          "fx_rate",
+          "applied_at"
+        ],
+        "title": "CorporateActionEntryRead",
         "type": "object"
       },
       "EmailRequest": {
@@ -2177,12 +2275,22 @@
           "type": {
             "title": "Type",
             "type": "string"
+          },
+          "universe": {
+            "description": "SINGLE strategies trade one instrument; BASKET strategies several",
+            "enum": [
+              "SINGLE",
+              "BASKET"
+            ],
+            "title": "Universe",
+            "type": "string"
           }
         },
         "required": [
           "type",
           "name",
           "description",
+          "universe",
           "default_parameters",
           "parameter_schema"
         ],
@@ -4107,6 +4215,112 @@
           }
         ],
         "summary": "Move Cash",
+        "tags": [
+          "portfolios"
+        ]
+      }
+    },
+    "/api/v1/portfolios/{portfolio_id}/corporate-actions": {
+      "get": {
+        "description": "Dividends and splits applied to the portfolio, newest ex-date first.",
+        "operationId": "list_corporate_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "portfolio_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Portfolio Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CorporateActionEntryRead"
+                  },
+                  "title": "Response List Corporate Actions",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Corporate Actions",
+        "tags": [
+          "portfolios"
+        ]
+      }
+    },
+    "/api/v1/portfolios/{portfolio_id}/corporate-actions/apply": {
+      "post": {
+        "description": "Fetch dividends and splits for the instruments the portfolio has traded and\napply any it is due. The worker does this periodically; returns everything\napplied so far.",
+        "operationId": "apply_corporate_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "portfolio_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Portfolio Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CorporateActionEntryRead"
+                  },
+                  "title": "Response Apply Corporate Actions",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Apply Corporate Actions",
         "tags": [
           "portfolios"
         ]

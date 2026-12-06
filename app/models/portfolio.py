@@ -238,3 +238,36 @@ class LedgerEntry(UUIDPrimaryKey, Base):
     amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
 
     transaction: Mapped[LedgerTransaction] = relationship(back_populates="entries")
+
+
+class CorporateActionEntry(UUIDPrimaryKey, Base):
+    """A corporate action applied to one portfolio. At most one per action and
+    portfolio, which is what makes applying them safe to repeat.
+
+    ``quantity`` is the position held at the start of the ex-date (negative when
+    short). ``amount`` is the cash credited (negative: paid, for a short) in the
+    portfolio's currency; zero for a split, which changes quantities only.
+    """
+
+    __tablename__ = "corporate_action_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "portfolio_id", "corporate_action_id", name="uq_corporate_action_entries_once"
+        ),
+    )
+
+    portfolio_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("portfolios.id", ondelete="CASCADE"), nullable=False
+    )
+    corporate_action_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("corporate_actions.id", ondelete="RESTRICT"), nullable=False
+    )
+    quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    fx_rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), nullable=False)
+    ledger_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ledger_transactions.id", ondelete="RESTRICT")
+    )
+    applied_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

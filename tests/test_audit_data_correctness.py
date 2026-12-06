@@ -729,26 +729,18 @@ class TestSurvivorshipBiasDesignAssessment:
         src = inspect.getsource(MarketDataCandle)
         assert "adjustment_mode" in src
 
-    def test_no_corporate_actions_table(self):
+    def test_corporate_actions_are_stored_for_paper_positions(self):
         """
-        There is currently no CorporateAction, SplitEvent, or DividendEvent
-        table.  This is a known gap documented for a future milestone.
-        Instruments affected by splits or dividends rely on yfinance-provided
-        adjusted data; there is no independent adjustment-factor store.
+        Dividends and splits are stored in ``corporate_actions`` (ADR-025) and
+        applied to paper positions. Backtests still rely on the provider's
+        split- and dividend-adjusted prices; there is no independent
+        adjustment-factor store for candles.
         """
-        import inspect
+        from app.models import CorporateAction, CorporateActionEntry, MarketDataCandle
 
-        import app.models
-        # Verify that no corporate actions model exists yet
-        src = inspect.getsource(app.models)
-        has_corporate_actions = any(
-            keyword in src
-            for keyword in ["CorporateAction", "SplitEvent", "DividendEvent"]
-        )
-        assert not has_corporate_actions, (
-            "No corporate-actions model is expected at this milestone. "
-            "If you're adding one, update this test."
-        )
+        assert CorporateAction.__tablename__ == "corporate_actions"
+        assert CorporateActionEntry.__tablename__ == "corporate_action_entries"
+        assert "adjustment_factor" not in MarketDataCandle.__table__.columns
 
     def test_no_ticker_history_table(self):
         """

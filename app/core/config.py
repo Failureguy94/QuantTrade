@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # share of the reference daily bar's volume. The rest of the order keeps
     # working and fills as more volume trades. Must be above 0 and at most 1.
     paper_volume_participation: Decimal = Decimal("0.1")
+    # Corporate actions: how often the worker fetches dividends and splits for the
+    # instruments portfolios have traded and applies them (ADR-025).
+    corporate_actions_interval_seconds: int = 21600
     # Reference quotes: how long a fetched quote is reused, and how old the newest
     # available price may be before orders are rejected for lack of a usable price.
     quote_cache_ttl_seconds: int = 60

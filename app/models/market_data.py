@@ -1,12 +1,13 @@
 """Market data persistence models."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -122,3 +123,32 @@ class FxRate(UUIDPrimaryKey, Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
+
+
+class CorporateAction(UUIDPrimaryKey, Base):
+    """A dividend or split of an instrument, as reported by the provider.
+
+    ``value`` is the cash per share paid, in the instrument's currency and as it was
+    paid (not adjusted for later splits), or the split ratio: new shares per old
+    share. Applied to paper positions held on ``ex_date`` (ADR-025).
+    """
+
+    __tablename__ = "corporate_actions"
+    __table_args__ = (
+        UniqueConstraint(
+            "instrument_id", "kind", "ex_date", name="uq_corporate_actions_instrument_kind_date"
+        ),
+        CheckConstraint("value > 0", name="ck_corporate_actions_positive_value"),
+        CheckConstraint("kind IN ('DIVIDEND', 'SPLIT')", name="ck_corporate_actions_kind"),
+    )
+
+    instrument_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    ex_date: Mapped[date] = mapped_column(Date, nullable=False)
+    value: Mapped[Decimal] = mapped_column(Numeric(24, 10), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

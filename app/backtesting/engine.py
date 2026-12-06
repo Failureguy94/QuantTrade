@@ -28,7 +28,7 @@ from app.backtesting.metrics import compute_performance_metrics
 from app.core.money import ZERO, bps_to_rate, decimal_str, quantize, quantize_down
 from app.market_data.types import OHLCVRecord
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.1.0"
 
 
 class BacktestError(ValueError):

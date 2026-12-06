@@ -1,4 +1,4 @@
-"""Background work: queued backtests and resting limit orders.
+"""Background work: queued backtests, working orders and corporate actions.
 
 Run it inside the API process (``WORKER_EMBEDDED=true``, the default) or on its own::
 
@@ -15,7 +15,7 @@ import signal
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.backtesting.service import (
@@ -27,8 +27,9 @@ from app.backtesting.service import (
 from app.core.config import settings
 from app.market_data.base import MarketDataProvider
 from app.market_data.service import MarketDataService
-from app.models.portfolio import Order, Portfolio
+from app.models.portfolio import Order, Portfolio, Trade
 from app.models.research import Experiment, SimulationJob
+from app.trading.corporate_actions import CorporateActionService
 from app.trading.orders import WORKING, OrderService
 from app.trading.quotes import QuoteService
 
@@ -182,6 +183,62 @@ class Worker:
             logger.info("Matcher changed %d order(s)", changed)
         return changed
 
+    # -------------------------------------------------------- corporate actions
+    async def apply_corporate_actions(self) -> int:
+        """Fetch dividends and splits for every traded instrument, then apply them to
+        each portfolio that traded it. Returns how many entries were applied."""
+        async with self._sessions() as session:
+            traded = (
+                await session.execute(
+                    select(Order.instrument_id, func.min(Trade.executed_at))
+                    .join(Trade, Trade.order_id == Order.id)
+                    .group_by(Order.instrument_id)
+                )
+            ).all()
+            portfolios = (
+                await session.execute(
+                    select(Order.portfolio_id)
+                    .join(Trade, Trade.order_id == Order.id)
+                    .distinct()
+                )
+            ).scalars().all()
+
+        for instrument_id, first_trade in traded:
+            if self._stop.is_set():
+                return 0
+            try:
+                async with self._sessions() as session:
+                    await CorporateActionService(session, self._provider).refresh(
+                        instrument_id, first_trade.date() - timedelta(days=1)
+                    )
+                    await session.commit()
+            except Exception:
+                logger.exception("Fetching corporate actions failed for %s", instrument_id)
+
+        applied = 0
+        for portfolio_id in portfolios:
+            if self._stop.is_set():
+                break
+            try:
+                async with self._sessions() as session:
+                    portfolio = (
+                        await session.execute(
+                            select(Portfolio).where(Portfolio.id == portfolio_id).with_for_update()
+                        )
+                    ).scalar_one_or_none()
+                    if portfolio is None:
+                        continue
+                    entries = await CorporateActionService(session, self._provider).apply(
+                        portfolio
+                    )
+                    await session.commit()
+                    applied += len(entries)
+            except Exception:
+                logger.exception("Applying corporate actions failed for portfolio %s", portfolio_id)
+        if applied:
+            logger.info("Applied %d corporate action(s)", applied)
+        return applied
+
     # --------------------------------------------------------------------- loop
     def stop(self) -> None:
         self._stop.set()
@@ -198,6 +255,7 @@ class Worker:
         loop = asyncio.get_running_loop()
         next_match = loop.time()
         next_sweep = loop.time()
+        next_actions = loop.time()
         while not self._stop.is_set():
             try:
                 now = loop.time()
@@ -208,6 +266,9 @@ class Worker:
                 if now >= next_match:
                     await self.match_open_orders()
                     next_match = now + settings.matcher_interval_seconds
+                if now >= next_actions:
+                    next_actions = now + settings.corporate_actions_interval_seconds
+                    await self.apply_corporate_actions()
             except Exception:
                 # Typically the database being unreachable. Keep going.
                 logger.exception("Worker iteration failed")

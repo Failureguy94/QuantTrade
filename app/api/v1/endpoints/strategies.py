@@ -90,6 +90,7 @@ async def list_strategy_types(_: User = Depends(get_current_user)):
             type=definition.strategy_type,
             name=definition.name,
             description=definition.description,
+            universe=definition.universe,
             default_parameters=definition.default_parameters(),
             parameter_schema=definition.parameter_schema(),
         )

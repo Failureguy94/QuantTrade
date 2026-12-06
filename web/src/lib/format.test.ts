@@ -81,6 +81,7 @@ describe("other formatters", () => {
     expect(humanize("split_and_dividend")).toBe("Split and dividend");
     expect(strategyLabel("SMA_CROSSOVER")).toBe("SMA crossover");
     expect(strategyLabel("sma_crossover")).toBe("SMA crossover");
+    expect(strategyLabel("INVERSE_VOLATILITY")).toBe("Inverse volatility");
     expect(strategyLabel("SOMETHING_NEW")).toBe("Something new");
   });
 

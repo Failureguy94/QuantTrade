@@ -7,12 +7,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_current_user, get_quote_service
+from app.api.deps import get_current_user, get_market_data_provider, get_quote_service
 from app.api.pagination import set_total_count
 from app.core.errors import NotFoundError
 from app.db.session import get_db
+from app.market_data.base import MarketDataProvider
 from app.models.identity import Instrument, User
+from app.models.market_data import CorporateAction
 from app.models.portfolio import (
+    CorporateActionEntry,
     EquitySnapshot,
     LedgerTransaction,
     Order,
@@ -26,6 +29,7 @@ from app.schemas.portfolio import (
     AllocationRead,
     AllocationsReplace,
     CashMovementCreate,
+    CorporateActionEntryRead,
     EquitySnapshotRead,
     LedgerBalancesRead,
     LedgerTransactionRead,
@@ -41,6 +45,7 @@ from app.schemas.portfolio import (
     TradeRead,
 )
 from app.trading import portfolios as portfolio_service
+from app.trading.corporate_actions import CorporateActionService
 from app.trading.ledger import LedgerKind, reconcile
 from app.trading.orders import OrderRequest, OrderService
 from app.trading.quotes import QuoteService
@@ -476,3 +481,69 @@ async def replace_allocations(
     )
     await db.commit()
     return sorted(allocations, key=lambda a: (-a.allocation_weight, str(a.strategy_id)))
+
+
+# ----------------------------------------------------------- corporate actions
+async def _corporate_action_reads(
+    db: AsyncSession, portfolio_id: uuid.UUID
+) -> list[CorporateActionEntryRead]:
+    rows = (
+        await db.execute(
+            select(CorporateActionEntry, CorporateAction, Instrument)
+            .join(CorporateAction, CorporateAction.id == CorporateActionEntry.corporate_action_id)
+            .join(Instrument, Instrument.id == CorporateAction.instrument_id)
+            .where(CorporateActionEntry.portfolio_id == portfolio_id)
+            .order_by(CorporateAction.ex_date.desc(), CorporateActionEntry.applied_at.desc())
+        )
+    ).all()
+    return [
+        CorporateActionEntryRead(
+            id=entry.id,
+            instrument_id=instrument.id,
+            symbol=instrument.symbol,
+            kind=action.kind,
+            ex_date=action.ex_date,
+            value=action.value,
+            currency_code=instrument.currency_code,
+            quantity=entry.quantity,
+            amount=entry.amount,
+            fx_rate=entry.fx_rate,
+            applied_at=entry.applied_at,
+        )
+        for entry, action, instrument in rows
+    ]
+
+
+@router.get("/{portfolio_id}/corporate-actions", response_model=list[CorporateActionEntryRead])
+async def list_corporate_actions(
+    portfolio_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Dividends and splits applied to the portfolio, newest ex-date first."""
+    portfolio = await portfolio_service.get_owned_portfolio(db, current_user.id, portfolio_id)
+    return await _corporate_action_reads(db, portfolio.id)
+
+
+@router.post(
+    "/{portfolio_id}/corporate-actions/apply", response_model=list[CorporateActionEntryRead]
+)
+async def apply_corporate_actions(
+    portfolio_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    provider: MarketDataProvider = Depends(get_market_data_provider),
+):
+    """Fetch dividends and splits for the instruments the portfolio has traded and
+    apply any it is due. The worker does this periodically; returns everything
+    applied so far."""
+    portfolio = await portfolio_service.get_owned_portfolio(db, current_user.id, portfolio_id)
+    service = CorporateActionService(db, provider)
+    await service.refresh_for_portfolio(portfolio.id)
+    await db.commit()  # keep what was fetched even if applying fails
+    portfolio = await portfolio_service.get_owned_portfolio(
+        db, current_user.id, portfolio_id, for_update=True
+    )
+    await service.apply(portfolio)
+    await db.commit()
+    return await _corporate_action_reads(db, portfolio.id)

@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -18,6 +18,9 @@ class StrategyTypeRead(BaseModel):
     type: str
     name: str
     description: str
+    universe: Literal["SINGLE", "BASKET"] = Field(
+        description="SINGLE strategies trade one instrument; BASKET strategies several"
+    )
     default_parameters: dict[str, Any]
     parameter_schema: dict[str, Any]
 

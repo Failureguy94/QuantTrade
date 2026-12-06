@@ -25,8 +25,9 @@ Research and backtesting adapter only. Not a real-time or exchange-grade feed.
 
 import asyncio
 import logging
+import math
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pandas as pd
@@ -42,12 +43,55 @@ from app.market_data.exceptions import (
     ProviderTimeoutError,
 )
 from app.market_data.types import (
+    CorporateActionKind,
+    CorporateActionRecord,
     OHLCVRecord,
     PriceAdjustmentMode,
     ProviderCapabilities,
 )
 
 logger = logging.getLogger(__name__)
+
+ACTION_QUANTUM = Decimal("0.0000000001")  # NUMERIC(24, 10)
+
+
+def actions_from_history(frame: pd.DataFrame) -> list[CorporateActionRecord]:
+    """Dividends and splits from a yfinance ``history(actions=True)`` frame.
+
+    Yahoo reports past dividends divided by every split since (AAPL's February 2020
+    dividend of 0.77 appears as 0.1925 after the 4-for-1 split that August), so each
+    dividend is multiplied back by the ratios of the later splits in the frame. The
+    frame must therefore run up to the present. Dates are the exchange's local dates.
+    """
+    if frame is None or frame.empty:
+        return []
+    splits: list[tuple[date, Decimal]] = []
+    dividends: list[tuple[date, Decimal]] = []
+    for stamp, row in frame.iterrows():
+        day = pd.Timestamp(stamp).date()
+        split_ratio = float(row.get("Stock Splits", 0) or 0)
+        paid = float(row.get("Dividends", 0) or 0)
+        if math.isfinite(split_ratio) and split_ratio > 0:
+            splits.append((day, Decimal(repr(split_ratio))))
+        if math.isfinite(paid) and paid > 0:
+            dividends.append((day, Decimal(repr(paid))))
+
+    records = [
+        CorporateActionRecord(ex_date=day, kind=CorporateActionKind.SPLIT, value=ratio)
+        for day, ratio in splits
+    ]
+    for day, amount in dividends:
+        for split_day, ratio in splits:
+            if split_day > day:
+                amount *= ratio
+        records.append(
+            CorporateActionRecord(
+                ex_date=day,
+                kind=CorporateActionKind.DIVIDEND,
+                value=amount.quantize(ACTION_QUANTUM),
+            )
+        )
+    return sorted(records, key=lambda record: (record.ex_date, record.kind.value))
 
 
 class YahooFinanceProvider(MarketDataProvider):
@@ -97,6 +141,23 @@ class YahooFinanceProvider(MarketDataProvider):
 
     def fx_symbol(self, base_currency: str, quote_currency: str) -> str | None:
         return f"{base_currency.upper()}{quote_currency.upper()}=X"
+
+    async def fetch_corporate_actions(
+        self, provider_symbol: str, start: datetime, end: datetime
+    ) -> list[CorporateActionRecord]:
+        # Fetched up to now whatever ``end`` is, so later splits are known.
+        frame = await asyncio.to_thread(self._download_actions, provider_symbol, start)
+        last = end.date()
+        return [record for record in actions_from_history(frame) if record.ex_date <= last]
+
+    def _download_actions(self, provider_symbol: str, start: datetime) -> pd.DataFrame:
+        try:
+            return yf.Ticker(provider_symbol).history(
+                start=start, auto_adjust=False, actions=True
+            )
+        except Exception as exc:
+            self._normalize_exception(exc, provider_symbol)
+            raise
 
     async def fetch_historical_bars(
         self,

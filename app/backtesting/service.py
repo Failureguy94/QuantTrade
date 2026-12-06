@@ -1,6 +1,7 @@
 """Runs backtests as reproducible experiments (ADR-007)."""
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from datetime import UTC, datetime, time
@@ -10,12 +11,15 @@ import numpy as np
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.backtesting.basket import align_bars, run_basket_backtest
 from app.backtesting.engine import ENGINE_VERSION, BacktestConfig, BacktestError, run_backtest
 from app.backtesting.metrics import PERIODS_PER_YEAR
 from app.backtesting.strategies import (
     InvalidStrategyParametersError,
     UnknownStrategyTypeError,
     generate_signals,
+    generate_weights,
+    get_strategy_definition,
     validate_parameters,
 )
 from app.core.config import settings
@@ -49,6 +53,29 @@ def _simulate(
     closes = np.array([float(bar.close) for bar in bars], dtype=np.float64)
     signals = generate_signals(strategy_type, parameters, closes)
     return run_backtest(bars, signals, config).to_payload()
+
+
+def _simulate_basket(
+    bars: list[list[OHLCVRecord]],
+    symbols: list[str],
+    strategy_type: str,
+    parameters: dict[str, Any],
+    config: BacktestConfig,
+) -> dict[str, Any]:
+    """CPU-bound part of a basket backtest; runs in a worker thread."""
+    closes = np.array(
+        [[float(bar.close) for bar in series] for series in bars], dtype=np.float64
+    ).T
+    weights = generate_weights(strategy_type, parameters, closes)
+    return run_basket_backtest(bars, symbols, weights, config).to_payload()
+
+
+def _instrument_entry(instrument: Instrument) -> dict[str, str]:
+    return {
+        "id": str(instrument.id),
+        "symbol": instrument.symbol,
+        "currency": instrument.currency_code,
+    }
 
 
 class BacktestService:
@@ -114,9 +141,32 @@ class BacktestService:
                 f"Strategy version cannot be backtested: {exc}"
             ) from exc
 
-        instrument = await self.db.get(Instrument, request.instrument_id)
-        if instrument is None:
-            raise NotFoundError("Instrument not found")
+        basket = get_strategy_definition(strategy.strategy_type).universe == "BASKET"
+        ids: list[uuid.UUID]
+        if basket:
+            if request.instrument_ids is None:
+                raise UnprocessableError(
+                    f"{strategy.strategy_type} trades a basket: give instrument_ids"
+                )
+            ids = list(request.instrument_ids)
+        else:
+            if request.instrument_id is None:
+                raise UnprocessableError(
+                    f"{strategy.strategy_type} trades one instrument: give instrument_id"
+                )
+            ids = [request.instrument_id]
+        instruments = await self._load_instruments(ids)
+        currencies = sorted({instrument.currency_code for instrument in instruments})
+        if len(currencies) > 1:
+            raise UnprocessableError(
+                "The instruments in a basket must share one currency; got "
+                + ", ".join(currencies)
+            )
+        subject: dict[str, Any] = (
+            {"instruments": [_instrument_entry(instrument) for instrument in instruments]}
+            if basket
+            else {"instrument": _instrument_entry(instruments[0])}
+        )
 
         adjustment_mode = (
             PriceAdjustmentMode.SPLIT_AND_DIVIDEND if request.adjusted else PriceAdjustmentMode.RAW
@@ -134,11 +184,7 @@ class BacktestService:
                     "version": version.version,
                     "parameters": parameters,
                 },
-                "instrument": {
-                    "id": str(instrument.id),
-                    "symbol": instrument.symbol,
-                    "currency": instrument.currency_code,
-                },
+                **subject,
                 "execution": {
                     "fill": "next bar open",
                     "adjustment_mode": adjustment_mode.value,
@@ -161,6 +207,20 @@ class BacktestService:
         await self.db.flush()
         return experiment, job
 
+    async def _load_instruments(self, ids: list[uuid.UUID]) -> list[Instrument]:
+        found = {
+            instrument.id: instrument
+            for instrument in (
+                await self.db.execute(select(Instrument).where(Instrument.id.in_(ids)))
+            ).scalars()
+        }
+        missing = [str(instrument_id) for instrument_id in ids if instrument_id not in found]
+        if missing:
+            if len(ids) == 1:
+                raise NotFoundError("Instrument not found")
+            raise NotFoundError(f"Instruments not found: {', '.join(missing)}")
+        return [found[instrument_id] for instrument_id in ids]
+
     async def execute(self, experiment: Experiment, job: SimulationJob) -> Experiment:
         """Run a prepared experiment. Everything it needs is in its configuration."""
         configuration = experiment.configuration
@@ -168,17 +228,23 @@ class BacktestService:
         strategy_type: str = configuration["strategy"]["type"]
         parameters: dict[str, Any] = configuration["strategy"]["parameters"]
         adjustment_mode = PriceAdjustmentMode(configuration["execution"]["adjustment_mode"])
-        instrument_id = uuid.UUID(configuration["instrument"]["id"])
-        currency: str = configuration["instrument"]["currency"]
+        basket = "instruments" in configuration
+        subjects: list[dict[str, str]] = (
+            configuration["instruments"] if basket else [configuration["instrument"]]
+        )
+        currency = subjects[0]["currency"]
 
         experiment.status = job.status = STATUS_RUNNING
         experiment.started_at = datetime.now(UTC)
         await self.db.flush()
 
         try:
-            _, bars, fingerprint, data_warnings = (
-                await self.market_data.get_covering_market_data(
-                    instrument_id,
+            series: list[list[OHLCVRecord]] = []
+            fingerprints: list[str] = []
+            data_warnings: list[str] = []
+            for position, subject in enumerate(subjects, start=1):
+                _, bars, fingerprint, warnings = await self.market_data.get_covering_market_data(
+                    uuid.UUID(subject["id"]),
                     interval=request.interval,
                     adjustment_mode=adjustment_mode,
                     start=datetime.combine(request.start, time.min, tzinfo=UTC),
@@ -186,9 +252,21 @@ class BacktestService:
                     provider_name=request.provider,
                     limit=MAX_BACKTEST_BARS,
                 )
+                series.append(bars)
+                fingerprints.append(fingerprint)
+                prefix = f"{subject['symbol']}: " if basket else ""
+                data_warnings += [prefix + warning for warning in warnings]
+                job.progress = 50 * position // len(subjects)
+            experiment.data_fingerprint = (
+                hashlib.sha256(
+                    "\n".join(
+                        f"{subject['symbol']}:{fingerprint}"
+                        for subject, fingerprint in zip(subjects, fingerprints, strict=True)
+                    ).encode()
+                ).hexdigest()
+                if basket
+                else fingerprints[0]
             )
-            experiment.data_fingerprint = fingerprint
-            job.progress = 50
 
             config = BacktestConfig(
                 initial_capital=request.initial_capital,
@@ -200,7 +278,32 @@ class BacktestService:
                 periods_per_year=PERIODS_PER_YEAR[request.interval],
                 risk_free_rate=request.risk_free_rate,
             )
-            results = await asyncio.to_thread(_simulate, bars, strategy_type, parameters, config)
+            if basket:
+                aligned, dropped = align_bars(series)
+                if len(aligned[0]) < 2:
+                    raise BacktestError(
+                        f"The instruments have only {len(aligned[0])} bar(s) in common in "
+                        "this range; a basket needs bars on the same dates"
+                    )
+                if dropped:
+                    data_warnings.append(
+                        f"{dropped} bar(s) on dates when not every instrument traded "
+                        "were left out"
+                    )
+                if request.allow_short:
+                    data_warnings.append(
+                        "Basket strategies are long-only; allow_short has no effect"
+                    )
+                symbols = [subject["symbol"] for subject in subjects]
+                results = await asyncio.to_thread(
+                    _simulate_basket, aligned, symbols, strategy_type, parameters, config
+                )
+                bars = aligned[0]
+            else:
+                bars = series[0]
+                results = await asyncio.to_thread(
+                    _simulate, bars, strategy_type, parameters, config
+                )
         except (MarketDataError, BacktestError) as exc:
             logger.info("Backtest %s failed: %s", experiment.id, exc)
             message = exc.message if isinstance(exc, MarketDataError) else str(exc)
@@ -224,6 +327,11 @@ class BacktestService:
             "provider": bars[0].provider,
             "currency": currency,
         }
+        if basket:
+            results["data"]["instruments"] = [
+                {"symbol": subject["symbol"], "bars": len(found)}
+                for subject, found in zip(subjects, series, strict=True)
+            ]
 
         experiment.results = results
         experiment.status = job.status = STATUS_COMPLETED

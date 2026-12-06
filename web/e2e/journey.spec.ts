@@ -133,6 +133,27 @@ test("from a new account to a measured result", async ({ page }) => {
   await expect(page.getByRole("link", { name: /SMA crossover v2/ })).toBeVisible();
   await expect(page.getByRole("cell", { name: "completed", exact: true })).toBeVisible();
 
+  // --- basket backtest: one strategy over several instruments
+  await page.getByRole("link", { name: "Strategies", exact: true }).click();
+  await page.getByRole("button", { name: "New strategy" }).first().click();
+  await field(page, "Type").selectOption({ label: "Equal-weight basket" });
+  await field(page, "Name").fill("E2E basket");
+  await field(page, "Rebalance every").fill("10");
+  await page.getByRole("button", { name: "Create strategy" }).click();
+  await expect(page.getByRole("heading", { name: "E2E basket" })).toBeVisible();
+  await page.getByRole("link", { name: "Backtest this" }).click();
+  await page.getByRole("checkbox", { name: /^AAPL/ }).check();
+  await page.getByRole("checkbox", { name: /^MSFT/ }).check();
+  // A basket is in one currency, so rupee-priced instruments are now unavailable.
+  await expect(page.getByRole("checkbox", { name: /^TCS/ })).toBeDisabled();
+  await page.getByRole("button", { name: "Run backtest" }).click();
+  await expect(page).toHaveURL(/\/backtests\/[0-9a-f-]{36}$/);
+  await expect(page.getByText("Rebalances", { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("heading", { name: /on AAPL, MSFT/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Fills" })).toBeVisible();
+  await snap(page, "basket-backtest");
+  await expectAccessible(page);
+
   // --- paper portfolio
   await page.getByRole("link", { name: "Portfolios", exact: true }).click();
   await page.getByRole("button", { name: "New portfolio" }).first().click();

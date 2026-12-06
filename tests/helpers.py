@@ -9,7 +9,13 @@ import pandas as pd
 
 from app.market_data.base import MarketDataProvider
 from app.market_data.exceptions import NoDataFoundError
-from app.market_data.types import OHLCVRecord, PriceAdjustmentMode, ProviderCapabilities
+from app.market_data.types import (
+    CorporateActionKind,
+    CorporateActionRecord,
+    OHLCVRecord,
+    PriceAdjustmentMode,
+    ProviderCapabilities,
+)
 from app.trading.fx import FxService
 from app.trading.quotes import QuoteService
 
@@ -85,6 +91,7 @@ class FakeProvider(MarketDataProvider):
         # Volume and day of each quote's bar; plenty of volume, today, by default.
         self.volumes: dict[str, int] = {}
         self.bar_days: dict[str, datetime] = {}
+        self.actions: dict[str, list[CorporateActionRecord]] = {}
         self.history: dict[str, list[OHLCVRecord]] = {}
         self.error: Exception | None = None
         self.calls = 0
@@ -132,6 +139,23 @@ class FakeProvider(MarketDataProvider):
         """Today's price of one ``base_currency`` in ``quote_currency``."""
         self.quotes[self.fx_symbol(base_currency, quote_currency)] = Decimal(str(rate))
         FxService.clear_cache()
+
+    def add_action(self, symbol: str, kind: str, days_ago: int, value: str) -> None:
+        """Report a dividend (cash per share) or split (ratio) ``days_ago`` days ago."""
+        ex_date = (datetime.now(UTC) - timedelta(days=days_ago)).date()
+        self.actions.setdefault(symbol, []).append(
+            CorporateActionRecord(ex_date, CorporateActionKind(kind), Decimal(value))
+        )
+
+    async def fetch_corporate_actions(self, provider_symbol, start, end):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return [
+            action
+            for action in self.actions.get(provider_symbol, [])
+            if start.date() <= action.ex_date <= end.date()
+        ]
 
     async def fetch_historical_bars(
         self,

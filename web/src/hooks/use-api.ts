@@ -288,6 +288,33 @@ export function useLedger(id: string) {
   });
 }
 
+export function useCorporateActions(id: string) {
+  return useQuery({
+    queryKey: [...keys.portfolio(id), "corporate-actions"],
+    queryFn: () =>
+      unwrap(
+        api.GET("/api/v1/portfolios/{portfolio_id}/corporate-actions", {
+          params: { path: { portfolio_id: id } },
+        }),
+      ),
+  });
+}
+
+/** Fetch dividends and splits now instead of waiting for the worker. */
+export function useApplyCorporateActions(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      unwrap(
+        api.POST("/api/v1/portfolios/{portfolio_id}/corporate-actions/apply", {
+          params: { path: { portfolio_id: id } },
+        }),
+      ),
+    // Cash, positions, orders and the ledger may all have changed.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.portfolio(id) }),
+  });
+}
+
 export function useLedgerBalances(id: string) {
   return useQuery({
     queryKey: [...keys.portfolio(id), "ledger-balances"],

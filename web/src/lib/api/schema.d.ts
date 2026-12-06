@@ -543,6 +543,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/portfolios/{portfolio_id}/corporate-actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Corporate Actions
+         * @description Dividends and splits applied to the portfolio, newest ex-date first.
+         */
+        get: operations["list_corporate_actions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/portfolios/{portfolio_id}/corporate-actions/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Corporate Actions
+         * @description Fetch dividends and splits for the instruments the portfolio has traded and
+         *     apply any it is due. The worker does this periodically; returns everything
+         *     applied so far.
+         */
+        post: operations["apply_corporate_actions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/portfolios/{portfolio_id}/ledger": {
         parameters: {
             query?: never;
@@ -950,9 +992,14 @@ export interface components {
             initial_capital?: number | string;
             /**
              * Instrument Id
-             * Format: uuid
+             * @description The instrument, for a single-instrument strategy
              */
-            instrument_id: string;
+            instrument_id?: string | null;
+            /**
+             * Instrument Ids
+             * @description The basket, for a basket strategy (2 to 20 instruments, one currency)
+             */
+            instrument_ids?: string[] | null;
             /**
              * Interval
              * @default 1d
@@ -1004,6 +1051,61 @@ export interface components {
              * @enum {string}
              */
             kind: "DEPOSIT" | "WITHDRAWAL";
+        };
+        /**
+         * CorporateActionEntryRead
+         * @description A dividend or split applied to the portfolio.
+         */
+        CorporateActionEntryRead: {
+            /**
+             * Amount
+             * @description Cash received (negative: paid on a short) in the portfolio's currency
+             */
+            amount: string;
+            /**
+             * Applied At
+             * Format: date-time
+             */
+            applied_at: string;
+            /**
+             * Currency Code
+             * @description The instrument's currency
+             */
+            currency_code: string;
+            /**
+             * Ex Date
+             * Format: date
+             */
+            ex_date: string;
+            /** Fx Rate */
+            fx_rate: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Instrument Id
+             * Format: uuid
+             */
+            instrument_id: string;
+            /**
+             * Kind
+             * @description DIVIDEND or SPLIT
+             */
+            kind: string;
+            /**
+             * Quantity
+             * @description Shares held at the start of the ex-date
+             */
+            quantity: string;
+            /** Symbol */
+            symbol: string;
+            /**
+             * Value
+             * @description Cash per share in currency_code for a dividend; new shares per old share for a split
+             */
+            value: string;
         };
         /** EmailRequest */
         EmailRequest: {
@@ -1797,6 +1899,12 @@ export interface components {
             };
             /** Type */
             type: string;
+            /**
+             * Universe
+             * @description SINGLE strategies trade one instrument; BASKET strategies several
+             * @enum {string}
+             */
+            universe: "SINGLE" | "BASKET";
         };
         /** StrategyUpdate */
         StrategyUpdate: {
@@ -2918,6 +3026,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PortfolioRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_corporate_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                portfolio_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionEntryRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_corporate_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                portfolio_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionEntryRead"][];
                 };
             };
             /** @description Validation Error */

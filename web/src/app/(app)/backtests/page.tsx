@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/table";
 import { useDeleteExperiment, useExperiments } from "@/hooks/use-api";
 import { errorMessage } from "@/lib/api/client";
-import { type BacktestMetrics, backtestConfiguration } from "@/lib/api/types";
+import { type BacktestMetrics, backtestConfiguration, backtestSubject } from "@/lib/api/types";
 import { formatDate, formatPercent, formatRatio, signClass, strategyLabel } from "@/lib/format";
 
 const MAX_COMPARED = 4;
@@ -111,7 +111,7 @@ export default function BacktestsPage() {
                       <TableCell>
                         <input
                           type="checkbox"
-                          aria-label={`Compare ${label} on ${config.instrument.symbol}`}
+                          aria-label={`Compare ${label} on ${backtestSubject(config)}`}
                           disabled={
                             experiment.status !== "COMPLETED" ||
                             (!selected.includes(experiment.id) && selected.length >= MAX_COMPARED)
@@ -125,7 +125,7 @@ export default function BacktestsPage() {
                           {label}
                         </Link>
                       </TableCell>
-                      <TableCell>{config.instrument.symbol}</TableCell>
+                      <TableCell>{backtestSubject(config)}</TableCell>
                       <TableCell className="whitespace-nowrap">
                         {formatDate(config.request.start)} – {formatDate(config.request.end)}
                       </TableCell>
@@ -147,7 +147,7 @@ export default function BacktestsPage() {
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`Delete ${label} on ${config.instrument.symbol}`}
+                          aria-label={`Delete ${label} on ${backtestSubject(config)}`}
                           disabled={remove.isPending}
                           onClick={() => {
                             if (!window.confirm("Delete this backtest? This cannot be undone.")) return;

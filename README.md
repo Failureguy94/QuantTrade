@@ -26,12 +26,14 @@ only, and do not keep anything there you cannot afford to lose.
 - **Strategies**: a catalogue of built-in strategy types, with user strategies stored as
   immutable parameter versions.
 - **Backtesting**: a bar-driven engine with next-open fills, commission and slippage,
-  optional shorting, and performance metrics. Every run is stored as a reproducible
-  experiment.
+  optional shorting, and performance metrics, for one instrument or a basket rebalanced
+  on a schedule (equal weight, momentum rotation, inverse volatility). Every run is
+  stored as a reproducible experiment.
 - **Paper trading**: market and limit orders, an order state machine with event
   history, idempotent submission, partial fills limited by traded volume, positions
-  and cash, optional short selling with cash collateral, and instruments in other
-  currencies converted at the exchange rate.
+  and cash, optional short selling with cash collateral, instruments in other
+  currencies converted at the exchange rate, and dividends and splits applied to the
+  positions held on the ex-date.
 - **Accounting**: a double-entry ledger behind every cash and position change, with a
   reconciliation endpoint.
 - **Risk**: historical, parametric and Monte Carlo Value-at-Risk and expected
@@ -82,7 +84,13 @@ not be used to handle real money.
 - **Paper fills are simplified**: orders fill at the latest daily reference price,
   adjusted for a fixed slippage, up to a share of the day's traded volume. There is no
   order book, and a large order does not move the price (see ADR-023).
-- **Backtests cover one instrument**, on daily, weekly or monthly bars.
+- **Backtests use daily, weekly or monthly bars.** A basket backtest covers up to 20
+  instruments in one currency, only on the dates all of them traded, and is long-only
+  (see ADR-024).
+- **Dividends and splits come from the provider** and are checked every
+  `CORPORATE_ACTIONS_INTERVAL_SECONDS`. A dividend is credited on its ex-date rather
+  than its payment date, with no withholding tax, and spin-offs, mergers and rights
+  issues are not handled (see ADR-025).
 - **Working orders are re-priced periodically**, not continuously: the worker checks
   resting limit orders and the rest of partly filled orders every
   `MATCHER_INTERVAL_SECONDS` against the latest daily reference price.
@@ -238,10 +246,16 @@ verified address only when `REQUIRE_EMAIL_VERIFICATION=true`.
 | GET, PATCH | `/strategies/{id}` | Read; rename, re-describe or archive |
 | POST, GET | `/strategies/{id}/versions` | Append a parameter version; list versions |
 
-Built-in types: `BUY_AND_HOLD`, `SMA_CROSSOVER` (`fast_window`, `slow_window`),
-`MOMENTUM` (`lookback`, `threshold`), `MEAN_REVERSION` (`lookback`, `entry_z`,
-`exit_z`). Versions are never edited: changing parameters means adding a version, so
-an experiment always points at exactly what it ran.
+Built-in types for one instrument: `BUY_AND_HOLD`, `SMA_CROSSOVER` (`fast_window`,
+`slow_window`), `MOMENTUM` (`lookback`, `threshold`), `MEAN_REVERSION` (`lookback`,
+`entry_z`, `exit_z`). For a basket, rebalanced every `rebalance_every` bars:
+`EQUAL_WEIGHT`, `MOMENTUM_ROTATION` (hold the `top_n` instruments with the highest
+`lookback` return; with `require_positive`, not one that fell), and
+`INVERSE_VOLATILITY` (weights proportional to 1 / volatility over `lookback`, a
+simple form of risk parity that ignores correlations). `/strategies/types` reports
+each type's `universe`, `SINGLE` or `BASKET`. Versions are never edited: changing
+parameters means adding a version, so an experiment always points at exactly what it
+ran.
 
 ### Experiments (backtests)
 
@@ -252,9 +266,11 @@ an experiment always points at exactly what it ran.
 | GET, DELETE | `/experiments/{id}` | Full results; delete |
 | GET | `/experiments/{id}/jobs` | Job records for the run |
 
-Request fields: `strategy_version_id`, `instrument_id`, `start`, `end`, and optionally
-`interval` (`1d`, `1wk`, `1mo`), `adjusted`, `initial_capital`, `commission_bps`,
-`slippage_bps`, `position_size`, `allow_short`, `fractional_shares`, `risk_free_rate`.
+Request fields: `strategy_version_id`, `start`, `end`, then `instrument_id` for a
+single-instrument strategy or `instrument_ids` (2 to 20, one currency) for a basket
+strategy, and optionally `interval` (`1d`, `1wk`, `1mo`), `adjusted`,
+`initial_capital`, `commission_bps`, `slippage_bps`, `position_size`, `allow_short`,
+`fractional_shares`, `risk_free_rate`.
 
 The response is `201` whenever the experiment was recorded. Check `status`:
 `COMPLETED` carries `results` (metrics, equity curve, trades); `FAILED` carries
@@ -272,7 +288,13 @@ Portfolio risk reports apply the same check and carry the same `warnings`.
 
 How a backtest trades: the signal for a bar uses closes up to and including that bar,
 and the order fills at the **next bar's open**, so a strategy cannot act on information
-it would not have had. The stored experiment records the strategy version and
+it would not have had. A basket rebalances the same way: target weights come from
+closes up to the rebalance bar, and at the next open each instrument is bought or sold
+to its weight times `position_size` of the equity at that open, sells before buys. Its
+bars are aligned to the dates every instrument traded (a warning says how many were
+left out), its results list `fills` and per-instrument `positions` on the equity
+curve instead of round trips, and its benchmark is the basket bought in equal shares
+on the first bar and held. The stored experiment records the strategy version and
 parameters, the full request, the engine version and the fingerprint of the bars used.
 Re-running the same request on the same data gives the same result.
 
@@ -293,6 +315,8 @@ Re-running the same request on the same data gives the same result.
 | GET | `/portfolios/{id}/trades` | Fills |
 | GET | `/portfolios/{id}/ledger` | Double-entry journal |
 | GET | `/portfolios/{id}/ledger/balances` | Account balances and reconciliation |
+| GET | `/portfolios/{id}/corporate-actions` | Dividends and splits applied to the portfolio |
+| POST | `/portfolios/{id}/corporate-actions/apply` | Fetch and apply dividends and splits now |
 | GET, PUT | `/portfolios/{id}/allocations` | Strategy weights (recorded intent; places no orders) |
 
 **Orders.** `side` is `BUY` or `SELL`; `order_type` is `MARKET` (default) or `LIMIT`
@@ -348,8 +372,8 @@ close a position and open one on the other side (selling 15 while 10 are held le
 **Ledger.** Each deposit, withdrawal and fill posts one balanced transaction (debits
 positive, credits negative, summing to zero) across `CASH`, `SECURITIES` (long
 holdings at cost), `SHORT_POSITIONS` (shares owed, at the price they were sold short),
-`CONTRIBUTED_CAPITAL`, `REALIZED_PNL`, `FX_PNL` and `FEES`, all in the portfolio's
-currency. When a position in another currency is reduced, the realised result is split:
+`CONTRIBUTED_CAPITAL`, `REALIZED_PNL`, `FX_PNL`, `DIVIDENDS` and `FEES`, all in the
+portfolio's currency. When a position in another currency is reduced, the realised result is split:
 the price move, valued at today's rate, goes to `REALIZED_PNL` and the rest, the
 exchange rate's move on the position's cost, to `FX_PNL`. `/ledger/balances` compares
 the ledger with the portfolio's cash and positions' book cost, longs and shorts
@@ -414,6 +438,7 @@ Set in `.env` (see `.env.example`):
 | `PAPER_SLIPPAGE_BPS` | `2` | Paper slippage, basis points of price |
 | `PAPER_SHORT_MARGIN_RATE` | `0.5` | Collateral held on top of a short's proceeds, as a fraction of its opening value |
 | `PAPER_VOLUME_PARTICIPATION` | `0.1` | Largest share of a daily bar's volume a portfolio's fills in one instrument may take (above 0, at most 1) |
+| `CORPORATE_ACTIONS_INTERVAL_SECONDS` | `21600` | How often the worker fetches and applies dividends and splits |
 | `QUOTE_CACHE_TTL_SECONDS` | `60` | How long a reference quote is reused |
 | `QUOTE_MAX_AGE_DAYS` | `7` | Oldest price an order may fill against |
 
@@ -478,8 +503,8 @@ them verification and password-reset emails are not delivered.
 
 ## Background worker
 
-Queued backtests and working orders (resting limits, the rest of partly filled orders)
-are handled by a worker. By default it runs
+Queued backtests, working orders (resting limits, the rest of partly filled orders)
+and dividends and splits are handled by a worker. By default it runs
 inside the API process, so there is nothing extra to start. To run it as its own
 process (for example to keep heavy backtests away from request handling), set
 `WORKER_EMBEDDED=false` for the API and start:

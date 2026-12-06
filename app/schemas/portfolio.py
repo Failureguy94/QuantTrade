@@ -1,7 +1,7 @@
 """Schemas for portfolios, orders, trades and the ledger."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -277,3 +277,24 @@ class AllocationRead(BaseModel):
 
     strategy_id: uuid.UUID
     allocation_weight: DecimalStr
+
+
+class CorporateActionEntryRead(BaseModel):
+    """A dividend or split applied to the portfolio."""
+
+    id: uuid.UUID
+    instrument_id: uuid.UUID
+    symbol: str
+    kind: str = Field(description="DIVIDEND or SPLIT")
+    ex_date: date
+    value: DecimalStr = Field(
+        description="Cash per share in currency_code for a dividend; new shares per old "
+        "share for a split"
+    )
+    currency_code: str = Field(description="The instrument's currency")
+    quantity: DecimalStr = Field(description="Shares held at the start of the ex-date")
+    amount: DecimalStr = Field(
+        description="Cash received (negative: paid on a short) in the portfolio's currency"
+    )
+    fx_rate: DecimalStr
+    applied_at: datetime

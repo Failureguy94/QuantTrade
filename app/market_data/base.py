@@ -6,7 +6,12 @@ from datetime import datetime
 
 import pandas as pd
 
-from app.market_data.types import OHLCVRecord, PriceAdjustmentMode, ProviderCapabilities
+from app.market_data.types import (
+    CorporateActionRecord,
+    OHLCVRecord,
+    PriceAdjustmentMode,
+    ProviderCapabilities,
+)
 
 
 class MarketDataProvider(ABC):
@@ -50,6 +55,14 @@ class MarketDataProvider(ABC):
         ``quote_currency`` (Yahoo: EUR, USD -> 'EURUSD=X'), or None if the provider
         has no exchange rates."""
         return None
+
+    async def fetch_corporate_actions(
+        self, provider_symbol: str, start: datetime, end: datetime
+    ) -> list[CorporateActionRecord]:
+        """Dividends and splits with an ex-date between ``start`` and ``end``, with
+        dividends as paid (see ``CorporateActionRecord``). Providers without this
+        data report none."""
+        return []
 
     @abstractmethod
     async def fetch_historical_bars(

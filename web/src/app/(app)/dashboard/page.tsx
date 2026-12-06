@@ -22,6 +22,7 @@ import {
   type BacktestMetrics,
   type Portfolio,
   backtestConfiguration,
+  backtestSubject,
   riskResults,
 } from "@/lib/api/types";
 import {
@@ -219,7 +220,7 @@ export default function DashboardPage() {
                         className="min-w-0 flex-1 truncate font-medium hover:underline"
                       >
                         {strategyLabel(config.strategy.type)} v{config.strategy.version} on{" "}
-                        {config.instrument.symbol}
+                        {backtestSubject(config)}
                       </Link>
                       <StatusBadge status={experiment.status} />
                       <span

@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncGenerator, Callable
+from urllib.parse import urlsplit
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -20,6 +21,20 @@ from app.trading.fx import FxService
 from app.trading.quotes import QuoteService
 from app.worker import Worker
 from helpers import FakeProvider
+
+# The suite creates and drops tables, so it only ever runs against a local database
+# (the root .env may point at a hosted one).
+LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "postgres"}
+
+
+def pytest_configure(config):
+    host = urlsplit(settings.database_url).hostname or ""
+    if host not in LOCAL_DATABASE_HOSTS:
+        raise pytest.UsageError(
+            f"Refusing to run the tests against the database at {host!r}: they create and "
+            "drop tables. Point DATABASE_URL at a local database, e.g. "
+            "DATABASE_URL=postgresql+asyncpg://quant:quant@localhost:5433/quant pytest"
+        )
 
 
 @pytest.fixture(scope="session")
@@ -46,8 +61,12 @@ async def test_engine(test_schema_name):
         connect_args={"server_settings": {"search_path": test_schema_name}},
     )
 
-    # Create tables in the isolated test schema
+    # Create tables in the isolated test schema. Teardown drops every table, so first
+    # make sure the search_path really is the test schema.
     async with schema_engine.begin() as conn:
+        current = await conn.scalar(text("SELECT current_schema()"))
+        if current != test_schema_name:
+            pytest.exit(f"Test schema isolation failed: current schema is {current!r}", 2)
         await conn.run_sync(Base.metadata.create_all)
 
     yield schema_engine
