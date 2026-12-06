@@ -526,6 +526,11 @@ mypy app
 
 Tests never call Yahoo Finance: the provider is replaced by an in-memory fake.
 
+`tests/test_statistical_validation.py` checks every performance and risk statistic
+against independent references (the empyrical library, SciPy, closed-form results and
+a VaR coverage test); the conventions and tolerances are in
+[docs/statistical-validation.md](docs/statistical-validation.md).
+
 `scripts/smoke.py` exercises a running API end to end over HTTP with live provider
 data (auth, a backtest, orders, ledger reconciliation, risk, isolation between users
 and concurrent orders): `python scripts/smoke.py http://127.0.0.1:8000`. It registers

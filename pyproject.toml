@@ -28,6 +28,9 @@ dev = [
   "httpx>=0.27,<1.0",
   "ruff>=0.6,<1.0",
   "mypy>=1.11,<3.0",
+  # Independent reference implementations for tests/test_statistical_validation.py
+  # (docs/statistical-validation.md). Test-only: the application never imports it.
+  "empyrical-reloaded>=0.7.3,<0.8",
 ]
 # Error reporting; enabled by setting SENTRY_DSN.
 sentry = [

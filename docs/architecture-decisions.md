@@ -302,3 +302,23 @@ kept and later restatements are ignored, because what was paid does not change.
 applying idempotent. Spin-offs, mergers, rights issues and special distributions in
 shares are not handled. Backtests are unaffected: they already use split- and
 dividend-adjusted prices.
+
+## ADR-026: Statistics are validated against independent references in the test suite
+
+Performance and risk figures were tested against values worked out from the same
+formulas the code uses, which catches typos but not a wrong convention. Every figure is
+now recomputed by code that shares nothing with QuantTrade: the empyrical library for
+returns, volatility, Sharpe, Sortino, drawdown, CAGR, Calmar and historical VaR and
+expected shortfall; SciPy's normal distribution and numerical integration for
+parametric VaR; the exact lognormal answer for Monte Carlo VaR, within four standard
+errors of the simulation; and published standard-normal values. Kupiec's test checks
+that a 99% VaR is exceeded on about 1% of days. `docs/statistical-validation.md`
+lists each comparison, its tolerance and the known differences.
+
+empyrical (as `empyrical-reloaded`, maintained and Apache-2.0) is a development
+dependency only. It was chosen over QuantStats, which would bring plotting libraries
+into the test environment for the same functions. Where empyrical's convention
+differs, QuantTrade's is kept and the difference is documented and pinned by a test:
+CAGR annualises over calendar time rather than bar count, and undefined ratios are
+`null` rather than NaN. The parametric method's failure of the coverage test on
+fat-tailed returns is also kept as a test, so the limitation stays visible.

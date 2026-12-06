@@ -9,6 +9,13 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
 
 ### Added
 
+- Statistical validation: every backtest performance metric and every VaR and expected
+  shortfall method is checked in the test suite against independent references
+  (empyrical, SciPy, the exact lognormal answer for Monte Carlo, published normal
+  values) and for coverage with Kupiec's test. Conventions, tolerances and known
+  differences are in `docs/statistical-validation.md`. `empyrical-reloaded` is a new
+  development dependency (ADR-026).
+
 - Dividends and splits on paper positions. The worker fetches them for every traded
   instrument every `CORPORATE_ACTIONS_INTERVAL_SECONDS` (default 6 hours) and applies
   each once to the shares held at the start of the ex-date, worked out from the
