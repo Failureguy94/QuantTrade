@@ -61,6 +61,7 @@ def _trade_reads(rows) -> list[TradeRead]:
             slippage=trade.slippage,
             currency_code=trade.currency_code,
             fx_rate=trade.fx_rate,
+            quote_as_of=trade.quote_as_of,
             executed_at=trade.executed_at,
         )
         for trade, instrument_id, side in rows
@@ -248,7 +249,8 @@ async def submit_order(
     Returns ``201`` for a new order and ``200`` when ``Idempotency-Key`` matched an
     earlier submission. An order the paper broker refuses (insufficient cash, no
     price, ...) is still created and returned with ``status: REJECTED`` and a
-    ``rejection_reason``, so always inspect ``status``.
+    ``rejection_reason``, so always inspect ``status``. An order larger than the
+    volume limit allows fills in part (``PARTIALLY_FILLED``) and keeps working.
     """
     order, created = await OrderService(db, quotes).submit(
         user_id=current_user.id,
@@ -300,10 +302,11 @@ async def process_open_orders(
     db: AsyncSession = Depends(get_db),
     quotes: QuoteService = Depends(get_quote_service),
 ):
-    """Re-price resting limit orders against the latest quotes.
+    """Work every order that can still fill (``OPEN`` or ``PARTIALLY_FILLED``)
+    against the latest quotes.
 
-    Returns the orders whose status changed. The worker does this periodically;
-    call it to have a resting order checked right away.
+    Returns the orders that filled further or changed status. The worker does
+    this periodically; call it to have working orders checked right away.
     """
     orders = await OrderService(db, quotes).process_open_orders(
         user_id=current_user.id, portfolio_id=portfolio_id

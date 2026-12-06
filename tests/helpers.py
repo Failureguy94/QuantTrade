@@ -82,6 +82,9 @@ class FakeProvider(MarketDataProvider):
 
     def __init__(self) -> None:
         self.quotes: dict[str, Decimal] = {}
+        # Volume and day of each quote's bar; plenty of volume, today, by default.
+        self.volumes: dict[str, int] = {}
+        self.bar_days: dict[str, datetime] = {}
         self.history: dict[str, list[OHLCVRecord]] = {}
         self.error: Exception | None = None
         self.calls = 0
@@ -104,8 +107,22 @@ class FakeProvider(MarketDataProvider):
     def resolve_symbol(self, exchange_mic: str, ticker: str) -> str | None:
         return ticker
 
-    def set_quote(self, symbol: str, price: str | Decimal) -> None:
+    def set_quote(
+        self,
+        symbol: str,
+        price: str | Decimal,
+        *,
+        volume: int | None = None,
+        days_ago: int | None = None,
+    ) -> None:
+        """Quote ``symbol`` at ``price``. ``volume`` and ``days_ago`` describe the
+        quote's bar and are kept until changed."""
         self.quotes[symbol] = Decimal(str(price))
+        if volume is not None:
+            self.volumes[symbol] = volume
+        if days_ago is not None:
+            day = datetime.now(UTC) - timedelta(days=days_ago)
+            self.bar_days[symbol] = day.replace(hour=0, minute=0, second=0, microsecond=0)
         QuoteService.clear_cache()
 
     def fx_symbol(self, base_currency: str, quote_currency: str) -> str | None:
@@ -137,12 +154,12 @@ class FakeProvider(MarketDataProvider):
             return [
                 OHLCVRecord(
                     instrument_id=instrument_id,
-                    timestamp=today,
+                    timestamp=self.bar_days.get(provider_symbol, today),
                     open=price,
                     high=price,
                     low=price,
                     close=price,
-                    volume=1000,
+                    volume=self.volumes.get(provider_symbol, 10_000_000),
                     currency=currency,
                     provider=self.name,
                     interval=interval,

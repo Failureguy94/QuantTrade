@@ -29,8 +29,9 @@ only, and do not keep anything there you cannot afford to lose.
   optional shorting, and performance metrics. Every run is stored as a reproducible
   experiment.
 - **Paper trading**: market and limit orders, an order state machine with event
-  history, idempotent submission, positions and cash, optional short selling with
-  cash collateral, and instruments in other currencies converted at the exchange rate.
+  history, idempotent submission, partial fills limited by traded volume, positions
+  and cash, optional short selling with cash collateral, and instruments in other
+  currencies converted at the exchange rate.
 - **Accounting**: a double-entry ledger behind every cash and position change, with a
   reconciliation endpoint.
 - **Risk**: historical, parametric and Monte Carlo Value-at-Risk and expected
@@ -78,11 +79,13 @@ not be used to handle real money.
   is free and always available, and collateral is fixed when a short is opened: there
   are no margin calls as the price moves (see ADR-021). Backtests can short too,
   without borrow cost or margin.
-- **Paper fills are simplified**: the full quantity fills at the latest daily reference
-  price, adjusted for slippage. There is no order book, partial fill or volume limit.
+- **Paper fills are simplified**: orders fill at the latest daily reference price,
+  adjusted for a fixed slippage, up to a share of the day's traded volume. There is no
+  order book, and a large order does not move the price (see ADR-023).
 - **Backtests cover one instrument**, on daily, weekly or monthly bars.
-- **Resting limit orders are re-priced periodically**, not continuously: the worker
-  checks them every `MATCHER_INTERVAL_SECONDS` against the latest daily reference price.
+- **Working orders are re-priced periodically**, not continuously: the worker checks
+  resting limit orders and the rest of partly filled orders every
+  `MATCHER_INTERVAL_SECONDS` against the latest daily reference price.
 - **Yahoo Finance is a research feed**, not real-time or exchange-grade, and its
   licensing must be checked before production use. The India calendars cover only
   fixed national holidays (see `app/market_data/calendar.py`).
@@ -284,9 +287,9 @@ Re-running the same request on the same data gives the same result.
 | GET | `/portfolios/{id}/valuation` | Mark to market at the latest reference prices |
 | POST, GET | `/portfolios/{id}/snapshots` | Record / list equity history |
 | POST, GET | `/portfolios/{id}/orders` | Submit an order; list (`status`) |
-| POST | `/portfolios/{id}/orders/process` | Re-price resting limit orders |
+| POST | `/portfolios/{id}/orders/process` | Work resting and partly filled orders now |
 | GET | `/portfolios/{id}/orders/{order_id}` | Order with its event history and fills |
-| POST | `/portfolios/{id}/orders/{order_id}/cancel` | Cancel a resting order |
+| POST | `/portfolios/{id}/orders/{order_id}/cancel` | Cancel a resting or partly filled order |
 | GET | `/portfolios/{id}/trades` | Fills |
 | GET | `/portfolios/{id}/ledger` | Double-entry journal |
 | GET | `/portfolios/{id}/ledger/balances` | Account balances and reconciliation |
@@ -296,8 +299,9 @@ Re-running the same request on the same data gives the same result.
 with a `limit_price`. Submitting returns `201` with the order. An order the paper
 broker refuses — not enough cash, nothing to sell, not enough margin, no usable price
 or exchange rate — is still created, with `status: REJECTED` and a `rejection_reason`, so always read
-`status`. A limit order that is not yet marketable is `OPEN` until it is filled by
-the worker (or by calling `/orders/process` yourself) or cancelled.
+`status`. A limit order that is not yet marketable, or an order waiting for volume, is
+`OPEN` until it is filled by the worker (or by calling `/orders/process` yourself) or
+cancelled.
 
 **Idempotency.** Send an `Idempotency-Key` header to make a submission safe to retry.
 Repeating the same request with the same key returns the original order with `200`;
@@ -309,6 +313,16 @@ the newest stored daily candle is used instead, and if the newest price is older
 `QUOTE_MAX_AGE_DAYS` the order is rejected. Buys fill at the reference price plus
 `PAPER_SLIPPAGE_BPS`, sells at the reference minus it, never beyond a limit price;
 `PAPER_COMMISSION_BPS` of notional is charged.
+
+**Partial fills.** A portfolio's fills in one instrument against the same daily bar
+may add up to `PAPER_VOLUME_PARTICIPATION` (default 0.1, i.e. 10%) of the bar's volume,
+in whole units for an order of whole units. A larger order fills that much and becomes
+`PARTIALLY_FILLED` (`filled_quantity` says how much); the rest keeps working and fills
+as more volume trades, both while today's bar is forming and on later days. An order
+that cannot fill at all yet is `OPEN`. Each fill is a separate trade, with `quote_as_of`
+naming its bar. Cancelling a partly filled order keeps what has filled; if the rest can
+no longer be paid for, it is cancelled with a `rejection_reason`. A bar that reports no
+volume sets no limit.
 
 **Other currencies.** A portfolio can trade an instrument priced in any currency.
 The order, its limit price, the fill price and commission are in the instrument's
@@ -390,7 +404,7 @@ Set in `.env` (see `.env.example`):
 | `MAX_REQUEST_BODY_BYTES` | `1048576` | Largest accepted request body |
 | `WORKER_EMBEDDED` | `true` | Run the worker inside the API process |
 | `WORKER_POLL_SECONDS` | `2` | How often an idle worker looks for queued runs |
-| `MATCHER_INTERVAL_SECONDS` | `60` | How often resting limit orders are re-priced |
+| `MATCHER_INTERVAL_SECONDS` | `60` | How often resting and partly filled orders are re-priced |
 | `JOB_TIMEOUT_MINUTES` | `30` | When a run with no progress counts as abandoned |
 | `MAX_QUEUED_RUNS_PER_USER` | `5` | Queued or running async backtests per user |
 | `LOG_FORMAT`, `LOG_LEVEL` | by environment, `INFO` | `text` or `json` (default in production) |
@@ -399,6 +413,7 @@ Set in `.env` (see `.env.example`):
 | `PAPER_COMMISSION_BPS` | `5` | Paper commission, basis points of notional |
 | `PAPER_SLIPPAGE_BPS` | `2` | Paper slippage, basis points of price |
 | `PAPER_SHORT_MARGIN_RATE` | `0.5` | Collateral held on top of a short's proceeds, as a fraction of its opening value |
+| `PAPER_VOLUME_PARTICIPATION` | `0.1` | Largest share of a daily bar's volume a portfolio's fills in one instrument may take (above 0, at most 1) |
 | `QUOTE_CACHE_TTL_SECONDS` | `60` | How long a reference quote is reused |
 | `QUOTE_MAX_AGE_DAYS` | `7` | Oldest price an order may fill against |
 
@@ -463,7 +478,8 @@ them verification and password-reset emails are not delivered.
 
 ## Background worker
 
-Queued backtests and resting limit orders are handled by a worker. By default it runs
+Queued backtests and working orders (resting limits, the rest of partly filled orders)
+are handled by a worker. By default it runs
 inside the API process, so there is nothing extra to start. To run it as its own
 process (for example to keep heavy backtests away from request handling), set
 `WORKER_EMBEDDED=false` for the API and start:

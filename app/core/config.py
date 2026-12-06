@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     # position, at the price it was opened at, is held back as collateral.
     # 0.5 mirrors the US Regulation T initial margin of 150%.
     paper_short_margin_rate: Decimal = Decimal("0.5")
+    # Liquidity: a portfolio's fills in one instrument may add up to at most this
+    # share of the reference daily bar's volume. The rest of the order keeps
+    # working and fills as more volume trades. Must be above 0 and at most 1.
+    paper_volume_participation: Decimal = Decimal("0.1")
     # Reference quotes: how long a fetched quote is reused, and how old the newest
     # available price may be before orders are rejected for lack of a usable price.
     quote_cache_ttl_seconds: int = 60
@@ -159,6 +163,13 @@ class Settings(BaseSettings):
         value = value.strip().lower()
         if value not in {"yahoo", "synthetic"}:
             raise ValueError("MARKET_DATA_PROVIDER must be 'yahoo' or 'synthetic'")
+        return value
+
+    @field_validator("paper_volume_participation")
+    @classmethod
+    def participation_is_a_share(cls, value: Decimal) -> Decimal:
+        if not 0 < value <= 1:
+            raise ValueError("PAPER_VOLUME_PARTICIPATION must be above 0 and at most 1")
         return value
 
     @field_validator("email_backend")

@@ -29,7 +29,7 @@ from app.market_data.base import MarketDataProvider
 from app.market_data.service import MarketDataService
 from app.models.portfolio import Order, Portfolio
 from app.models.research import Experiment, SimulationJob
-from app.trading.orders import OrderService, OrderStatus
+from app.trading.orders import WORKING, OrderService
 from app.trading.quotes import QuoteService
 
 logger = logging.getLogger(__name__)
@@ -149,7 +149,7 @@ class Worker:
 
     # ------------------------------------------------------------------- orders
     async def match_open_orders(self) -> int:
-        """Re-price every resting limit order. Returns how many orders changed state.
+        """Work every order that can still fill. Returns how many orders changed.
 
         Each portfolio is handled in its own transaction, so a failure in one does
         not hold back the others.
@@ -159,7 +159,7 @@ class Worker:
                 await session.execute(
                     select(Portfolio.id, Portfolio.user_id)
                     .join(Order, Order.portfolio_id == Portfolio.id)
-                    .where(Order.status == OrderStatus.OPEN.value)
+                    .where(Order.status.in_([status.value for status in WORKING]))
                     .distinct()
                 )
             ).all()

@@ -159,3 +159,10 @@ def test_startup_exits_with_a_clean_message_on_bad_configuration(monkeypatch):
     assert message.startswith("Invalid configuration:")
     assert "DEBUG must be false" in message
     assert "pppp" not in message
+
+
+@pytest.mark.parametrize("share", ["0", "-0.1", "1.5"])
+def test_volume_participation_must_be_a_share(share):
+    with pytest.raises(ValidationError, match="PAPER_VOLUME_PARTICIPATION"):
+        build(paper_volume_participation=share)
+    assert build(paper_volume_participation="1").paper_volume_participation == 1

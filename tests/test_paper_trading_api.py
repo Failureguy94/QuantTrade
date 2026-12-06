@@ -602,7 +602,7 @@ async def seed_candle(db: AsyncSession, instrument, close: str, age_days: int) -
             high=D(close),
             low=D(close),
             close=D(close),
-            volume=1,
+            volume=1_000_000,
             currency=instrument.currency_code,
             interval="1d",
             adjustment_mode="RAW",

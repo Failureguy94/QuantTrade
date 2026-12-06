@@ -600,7 +600,8 @@ export interface paths {
          *     Returns ``201`` for a new order and ``200`` when ``Idempotency-Key`` matched an
          *     earlier submission. An order the paper broker refuses (insufficient cash, no
          *     price, ...) is still created and returned with ``status: REJECTED`` and a
-         *     ``rejection_reason``, so always inspect ``status``.
+         *     ``rejection_reason``, so always inspect ``status``. An order larger than the
+         *     volume limit allows fills in part (``PARTIALLY_FILLED``) and keeps working.
          */
         post: operations["submit_order"];
         delete?: never;
@@ -620,10 +621,11 @@ export interface paths {
         put?: never;
         /**
          * Process Open Orders
-         * @description Re-price resting limit orders against the latest quotes.
+         * @description Work every order that can still fill (``OPEN`` or ``PARTIALLY_FILLED``)
+         *     against the latest quotes.
          *
-         *     Returns the orders whose status changed. The worker does this periodically;
-         *     call it to have a resting order checked right away.
+         *     Returns the orders that filled further or changed status. The worker does
+         *     this periodically; call it to have working orders checked right away.
          */
         post: operations["process_open_orders"];
         delete?: never;
@@ -1896,6 +1898,11 @@ export interface components {
             order_id: string;
             /** Quantity */
             quantity: string;
+            /**
+             * Quote As Of
+             * @description Daily bar the reference price came from; fills against the same bar share its volume limit.
+             */
+            quote_as_of?: string | null;
             /** Side */
             side: string;
             /** Slippage */

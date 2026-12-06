@@ -376,6 +376,30 @@ async def test_matcher_fills_resting_orders_when_the_price_arrives(
     assert await worker.match_open_orders() == 0  # nothing left to do
 
 
+async def test_matcher_keeps_filling_partly_filled_orders(
+    async_client: AsyncClient,
+    auth_headers,
+    instruments,
+    fake_provider: FakeProvider,
+    worker: Worker,
+):
+    aapl = instruments["XNAS:AAPL"]
+    fake_provider.set_quote("AAPL", "200", volume=1000, days_ago=1)
+    portfolio = await open_portfolio(async_client, auth_headers)
+    order = await place(async_client, auth_headers, portfolio["id"], aapl.id, "BUY", "150")
+    assert order.json()["status"] == "PARTIALLY_FILLED"
+    assert await worker.match_open_orders() == 0  # the bar's volume is used up
+
+    fake_provider.set_quote("AAPL", "200", days_ago=0)
+    assert await worker.match_open_orders() == 1
+    done = (
+        await async_client.get(
+            f"{PORTFOLIOS}/{portfolio['id']}/orders/{order.json()['id']}", headers=auth_headers
+        )
+    ).json()
+    assert (done["status"], done["filled_quantity"]) == ("FILLED", "150.00000000")
+
+
 async def test_matcher_leaves_orders_open_when_no_price_is_available(
     async_client: AsyncClient,
     auth_headers,

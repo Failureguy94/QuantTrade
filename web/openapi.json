@@ -2365,6 +2365,19 @@
             "title": "Quantity",
             "type": "string"
           },
+          "quote_as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Daily bar the reference price came from; fills against the same bar share its volume limit.",
+            "title": "Quote As Of"
+          },
           "side": {
             "title": "Side",
             "type": "string"
@@ -4315,7 +4328,7 @@
         ]
       },
       "post": {
-        "description": "Submit a paper order.\n\nReturns ``201`` for a new order and ``200`` when ``Idempotency-Key`` matched an\nearlier submission. An order the paper broker refuses (insufficient cash, no\nprice, ...) is still created and returned with ``status: REJECTED`` and a\n``rejection_reason``, so always inspect ``status``.",
+        "description": "Submit a paper order.\n\nReturns ``201`` for a new order and ``200`` when ``Idempotency-Key`` matched an\nearlier submission. An order the paper broker refuses (insufficient cash, no\nprice, ...) is still created and returned with ``status: REJECTED`` and a\n``rejection_reason``, so always inspect ``status``. An order larger than the\nvolume limit allows fills in part (``PARTIALLY_FILLED``) and keeps working.",
         "operationId": "submit_order",
         "parameters": [
           {
@@ -4392,7 +4405,7 @@
     },
     "/api/v1/portfolios/{portfolio_id}/orders/process": {
       "post": {
-        "description": "Re-price resting limit orders against the latest quotes.\n\nReturns the orders whose status changed. The worker does this periodically;\ncall it to have a resting order checked right away.",
+        "description": "Work every order that can still fill (``OPEN`` or ``PARTIALLY_FILLED``)\nagainst the latest quotes.\n\nReturns the orders that filled further or changed status. The worker does\nthis periodically; call it to have working orders checked right away.",
         "operationId": "process_open_orders",
         "parameters": [
           {

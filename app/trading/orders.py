@@ -1,8 +1,14 @@
 """Paper order execution.
 
 Scope (ADR-006): only ``PAPER`` portfolios can be traded, and nothing here talks
-to a broker. Orders fill in full against a reference quote, moved against the
-trader by the configured slippage and charged the configured commission.
+to a broker. Orders fill against a reference quote, moved against the trader by
+the configured slippage and charged the configured commission.
+
+Liquidity (ADR-023): a portfolio's fills in one instrument against the same daily
+bar may add up to at most ``paper_volume_participation`` of that bar's volume
+(whole units when the order is for whole units). What does not fit keeps working
+as ``PARTIALLY_FILLED`` and fills as more volume trades, while the bar is forming
+or on later bars. A bar that reports no volume does not limit fills.
 
 An instrument priced in another currency than the portfolio (ADR-022) fills in
 its own currency; the trade is converted into the portfolio's currency at the
@@ -18,9 +24,17 @@ Order lifecycle::
 
     PENDING ─┬─> FILLED
              ├─> REJECTED
+             ├─> PARTIALLY_FILLED ──> (as below)
              └─> OPEN ─┬─> FILLED
                        ├─> CANCELLED
-                       └─> REJECTED   (funds, holdings or margin gone by the time it is marketable)
+                       ├─> REJECTED   (funds, holdings or margin gone by the time it is marketable)
+                       └─> PARTIALLY_FILLED ─┬─> PARTIALLY_FILLED   (each further fill)
+                                             ├─> FILLED
+                                             └─> CANCELLED   (by the user, or the rest
+                                                              cannot be funded)
+
+An order is OPEN when nothing has filled yet: a limit that is not marketable, or
+an order waiting for volume.
 
 Every transition is validated against ``ALLOWED_TRANSITIONS`` and appended to
 ``order_events``. All work for one portfolio is serialised by locking its row.
@@ -29,7 +43,7 @@ Every transition is validated against ``ALLOWED_TRANSITIONS`` and appended to
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 
 from sqlalchemy import func, select
@@ -70,11 +84,14 @@ class OrderType(StrEnum):
     LIMIT = "LIMIT"
 
 
-# PARTIALLY_FILLED is part of the model for future fill models; the paper fill
-# model always fills an order in full.
 ALLOWED_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.PENDING: frozenset(
-        {OrderStatus.OPEN, OrderStatus.FILLED, OrderStatus.REJECTED}
+        {
+            OrderStatus.OPEN,
+            OrderStatus.PARTIALLY_FILLED,
+            OrderStatus.FILLED,
+            OrderStatus.REJECTED,
+        }
     ),
     OrderStatus.OPEN: frozenset(
         {
@@ -84,13 +101,19 @@ ALLOWED_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
             OrderStatus.REJECTED,
         }
     ),
-    OrderStatus.PARTIALLY_FILLED: frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED}),
+    # Every further partial fill is recorded as PARTIALLY_FILLED -> PARTIALLY_FILLED.
+    OrderStatus.PARTIALLY_FILLED: frozenset(
+        {OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED, OrderStatus.CANCELLED}
+    ),
     OrderStatus.FILLED: frozenset(),
     OrderStatus.CANCELLED: frozenset(),
     OrderStatus.REJECTED: frozenset(),
 }
 
-CANCELLABLE = frozenset({OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED})
+# Orders that can still fill; the matcher re-prices them and the user can cancel them.
+WORKING = frozenset({OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED})
+CANCELLABLE = WORKING
+QUANTITY_QUANTUM = Decimal("0.00000001")  # NUMERIC(24, 8)
 
 
 class InvalidOrderTransitionError(RuntimeError):
@@ -106,9 +129,9 @@ class OrderRequest:
     limit_price: Decimal | None = None
 
 
-def _rate_text(rate: Decimal) -> str:
-    """An exchange rate without trailing zeros: 0.0120000000 -> '0.012'."""
-    return format(rate.normalize(), "f")
+def _plain(number: Decimal) -> str:
+    """A number without trailing zeros: 0.0120000000 -> '0.012', 200.00000000 -> '200'."""
+    return format(number.normalize(), "f")
 
 
 def _collateral(quantity: Decimal, book_cost: Decimal) -> Decimal:
@@ -264,7 +287,7 @@ class _Fill:
     def describe(self, symbol: str, currency: str, base_currency: str) -> str:
         at = f"{self.quantity} {symbol} @ {self.price}"
         if currency != base_currency:
-            at += f" {currency} ({_rate_text(self.fx_rate)} {base_currency}/{currency})"
+            at += f" {currency} ({_plain(self.fx_rate)} {base_currency}/{currency})"
         if self.buying:
             if self.before < 0 and self.opened:
                 return f"Buy {at}: covers {self.closed} short, opens {self.opened} long"
@@ -293,6 +316,7 @@ class OrderService:
         self.slippage_rate = bps_to_rate(
             settings.paper_slippage_bps if slippage_bps is None else slippage_bps
         )
+        self.participation = settings.paper_volume_participation
 
     # ------------------------------------------------------------------ state
     async def _transition(
@@ -439,6 +463,37 @@ class OrderService:
             return min(slipped, limit) if quote.price <= limit else None
         return max(slipped, limit) if quote.price >= limit else None
 
+    async def _volume_available(
+        self, order: Order, portfolio: Portfolio, quote: Quote
+    ) -> tuple[Decimal | None, Decimal]:
+        """How much more this portfolio may fill in the instrument against the
+        quote's bar, and the bar's limit. ``None`` when the bar reports no volume
+        and so sets no limit. Whole units for an order of whole units."""
+        if quote.volume <= 0:
+            return None, ZERO
+        limit = (self.participation * quote.volume).quantize(
+            QUANTITY_QUANTUM, rounding=ROUND_DOWN
+        )
+        if order.quantity == order.quantity.to_integral_value():
+            limit = limit.to_integral_value(rounding=ROUND_DOWN)
+        used = await self.db.scalar(
+            select(func.coalesce(func.sum(Trade.quantity), 0))
+            .join(Order, Order.id == Trade.order_id)
+            .where(
+                Order.portfolio_id == portfolio.id,
+                Order.instrument_id == order.instrument_id,
+                Trade.quote_as_of == quote.as_of,
+            )
+        )
+        return max(limit - Decimal(used or 0), ZERO), limit
+
+    def _volume_note(self, quote: Quote, limit: Decimal) -> str:
+        share = format((self.participation * 100).normalize(), "f")
+        return (
+            f"fills are limited to {share}% of the reference bar's volume of {quote.volume} "
+            f"({_plain(limit)} for this portfolio)"
+        )
+
     async def _execute(
         self,
         order: Order,
@@ -447,6 +502,7 @@ class OrderService:
         quote: Quote,
         rate: FxRate,
     ) -> None:
+        """Fill as much of the order's remaining quantity as the quote allows."""
         price = self._fill_price(order, quote)
         if price is None:
             if order.status == OrderStatus.PENDING.value:
@@ -454,6 +510,19 @@ class OrderService:
                     order,
                     OrderStatus.OPEN,
                     f"Resting: reference price {quote.price} is outside the limit",
+                )
+            return
+
+        remaining = order.quantity - order.filled_quantity
+        available, limit = await self._volume_available(order, portfolio, quote)
+        quantity = remaining if available is None else min(remaining, available)
+        if quantity <= 0:
+            if order.status == OrderStatus.PENDING.value:
+                await self._transition(
+                    order,
+                    OrderStatus.OPEN,
+                    f"Waiting for volume: {self._volume_note(quote, limit)}, "
+                    "and that is already filled",
                 )
             return
 
@@ -472,7 +541,7 @@ class OrderService:
         fill = _Fill.compute(
             position,
             buying=order.side == OrderSide.BUY.value,
-            quantity=order.quantity - order.filled_quantity,
+            quantity=quantity,
             price=price,
             fx_rate=rate.rate,
             cross_currency=cross_currency,
@@ -481,7 +550,14 @@ class OrderService:
 
         problem = await self._funding_problem(portfolio, fill)
         if problem is not None:
-            await self._transition(order, OrderStatus.REJECTED, problem)
+            if order.filled_quantity > 0:
+                # Keep what has filled; stop working the rest.
+                order.rejection_reason = f"Remaining {_plain(remaining)} cancelled: {problem}"
+                await self._transition(
+                    order, OrderStatus.CANCELLED, order.rejection_reason
+                )
+            else:
+                await self._transition(order, OrderStatus.REJECTED, problem)
             return
 
         trade = Trade(
@@ -492,6 +568,7 @@ class OrderService:
             slippage=quantize(fill.quantity * abs(price - quote.price)),
             currency_code=instrument.currency_code,
             fx_rate=rate.rate,
+            quote_as_of=quote.as_of,
             executed_at=datetime.now(UTC),
         )
         self.db.add(trade)
@@ -499,14 +576,21 @@ class OrderService:
 
         await self._book(portfolio, instrument, position, fill, trade)
 
-        order.filled_quantity = order.quantity
+        order.filled_quantity += fill.quantity
         reason = f"Filled {fill.quantity} @ {price} (reference {quote.price} from {quote.source})"
         if cross_currency:
             reason += (
-                f"; converted at {_rate_text(rate.rate)} {portfolio.base_currency}/"
+                f"; converted at {_plain(rate.rate)} {portfolio.base_currency}/"
                 f"{instrument.currency_code} from {rate.source}"
             )
-        await self._transition(order, OrderStatus.FILLED, reason)
+        if order.filled_quantity < order.quantity:
+            reason += (
+                f"; {_plain(order.quantity - order.filled_quantity)} remaining: "
+                f"{self._volume_note(quote, limit)}"
+            )
+            await self._transition(order, OrderStatus.PARTIALLY_FILLED, reason)
+        else:
+            await self._transition(order, OrderStatus.FILLED, reason)
 
     async def _funding_problem(self, portfolio: Portfolio, fill: _Fill) -> str | None:
         """Why the account cannot take this fill, or None if it can.
@@ -615,7 +699,8 @@ class OrderService:
     async def process_open_orders(
         self, *, user_id: uuid.UUID, portfolio_id: uuid.UUID
     ) -> list[Order]:
-        """Re-price resting limit orders, oldest first. Returns the orders that changed."""
+        """Work every order that can still fill (OPEN or PARTIALLY_FILLED), oldest
+        first. Returns the orders that filled further or changed status."""
         portfolio = await get_owned_portfolio(
             self.db, user_id, portfolio_id, for_update=True
         )
@@ -625,7 +710,7 @@ class OrderService:
                     select(Order)
                     .where(
                         Order.portfolio_id == portfolio.id,
-                        Order.status == OrderStatus.OPEN.value,
+                        Order.status.in_([status.value for status in WORKING]),
                     )
                     .order_by(Order.created_at, Order.id)
                     .execution_options(populate_existing=True)
@@ -645,7 +730,8 @@ class OrderService:
                 rate = await self.fx.get_rate(instrument.currency_code, portfolio.base_currency)
             except (QuoteUnavailableError, FxUnavailableError):
                 continue  # stays open until a price and exchange rate are available
+            before = (order.status, order.filled_quantity)
             await self._execute(order, portfolio, instrument, quote, rate)
-            if order.status != OrderStatus.OPEN.value:
+            if (order.status, order.filled_quantity) != before:
                 changed.append(order)
         return changed

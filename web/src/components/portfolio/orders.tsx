@@ -35,6 +35,7 @@ import {
 import { errorMessage } from "@/lib/api/client";
 import type { Order, Portfolio } from "@/lib/api/types";
 import { formatDateTime, formatMoney, formatNumber, humanize } from "@/lib/format";
+import { isWorking } from "@/lib/orders";
 
 function newKey(): string {
   return crypto.randomUUID();
@@ -102,7 +103,8 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
         <CardTitle>Place an order</CardTitle>
         <CardDescription>
           Market orders fill at the latest daily price plus slippage. Limit orders wait until the
-          price reaches your limit. Instruments priced in another currency are converted into{" "}
+          price reaches your limit. An order too large for the volume traded fills in parts and keeps
+          working. Instruments priced in another currency are converted into{" "}
           {portfolio.base_currency} at the latest exchange rate.
           {portfolio.allow_short
             ? " Selling more than you hold opens a short position; 150% of its value is held from your cash as collateral."
@@ -362,6 +364,11 @@ export function PortfolioOrders({ portfolio }: { portfolio: Portfolio }) {
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {formatNumber(order.quantity, 4)}
+                        {isWorking(order) && Number(order.filled_quantity) > 0 ? (
+                          <span className="block text-xs text-muted-foreground">
+                            {formatNumber(order.filled_quantity, 4)} filled
+                          </span>
+                        ) : null}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {order.limit_price
@@ -380,7 +387,7 @@ export function PortfolioOrders({ portfolio }: { portfolio: Portfolio }) {
                         ) : null}
                       </TableCell>
                       <TableCell className="text-right">
-                        {order.status === "OPEN" ? (
+                        {isWorking(order) ? (
                           <Button
                             variant="outline"
                             size="sm"

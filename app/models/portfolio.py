@@ -157,6 +157,9 @@ class Trade(UUIDPrimaryKey, Base):
     fx_rate: Mapped[Decimal] = mapped_column(
         Numeric(24, 10), nullable=False, default=Decimal("1"), server_default="1"
     )
+    # Timestamp of the daily bar the reference price came from. Fills against the
+    # same bar share its volume limit. Null for trades made before it was recorded.
+    quote_as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

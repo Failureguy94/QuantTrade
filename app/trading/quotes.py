@@ -43,6 +43,9 @@ class Quote:
     currency: str
     as_of: datetime
     source: str
+    # Volume of the bar the price comes from (0 when the provider reports none).
+    # A bar that is still forming reports the volume traded so far.
+    volume: int = 0
 
 
 class QuoteService:
@@ -121,6 +124,7 @@ class QuoteService:
             currency=instrument.currency_code,
             as_of=latest.timestamp,
             source=self.provider.name,
+            volume=max(int(latest.volume or 0), 0),
         )
 
     async def _from_store(self, instrument_id: uuid.UUID) -> Quote | None:
@@ -145,4 +149,5 @@ class QuoteService:
             currency=candle.currency,
             as_of=candle.timestamp,
             source="STORE",
+            volume=candle.volume,
         )

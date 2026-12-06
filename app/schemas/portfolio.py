@@ -207,6 +207,11 @@ class TradeRead(BaseModel):
     fx_rate: DecimalStr = Field(
         description="Units of the portfolio's currency per unit of currency_code at the fill."
     )
+    quote_as_of: datetime | None = Field(
+        default=None,
+        description="Daily bar the reference price came from; fills against the same bar "
+        "share its volume limit.",
+    )
     executed_at: datetime
 
 

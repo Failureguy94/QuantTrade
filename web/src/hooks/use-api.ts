@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, sessionRequest, unwrap, unwrapPage } from "@/lib/api/client";
 import type { components } from "@/lib/api/schema";
 import { leaveTo } from "@/lib/navigation";
+import { isWorking } from "@/lib/orders";
 
 type Schemas = components["schemas"];
 
@@ -246,7 +247,7 @@ export function useOrders(id: string) {
         }),
       ),
     refetchInterval: (query) =>
-      query.state.data?.items.some((order) => order.status === "OPEN") ? 15_000 : false,
+      query.state.data?.items.some(isWorking) ? 15_000 : false,
   });
 }
 

@@ -207,3 +207,28 @@ and never touch `FX_PNL`. Short collateral is based on book cost, so it is in th
 currency too. Risk reports convert each position's price history with the pair's rate
 history, so currency risk is part of the VaR.
 
+
+## ADR-023: Partial fills limited by a share of the daily bar's volume
+
+A paper order used to fill in full whatever its size, which made a million-share order
+in a thinly traded stock as easy as ten shares of Apple. Now a portfolio's fills in one
+instrument against the same daily bar may add up to at most
+`PAPER_VOLUME_PARTICIPATION` (default 10%) of that bar's volume, a common rule of thumb
+for how much of a day's trading one participant can take without moving the price.
+What does not fit stays working as `PARTIALLY_FILLED`: the matcher fills more as the
+bar's volume grows while it is forming, and again on each new bar. Each fill is its own
+trade and ledger transaction, and the order's events record each one.
+
+The limit is per portfolio and instrument rather than per order, so splitting an order
+into many small ones does not get around it, and buys and sells share it. Each trade
+records `quote_as_of`, the bar its reference price came from, which is how fills against
+the same bar are counted. Other portfolios have their own limits: paper accounts do not
+compete for liquidity. Orders for whole units fill in whole units. A bar that reports
+no volume sets no limit, because no volume usually means the provider does not report
+it (or the session has not started), not that nothing can trade.
+
+If the rest of a partly filled order can no longer be paid for, it is cancelled and
+what has filled is kept: rejecting it would misstate an order that did trade. Orders
+that have not filled at all are rejected as before. The model stays simple on purpose:
+there is no order book, the price does not move with the order's size (slippage is
+still fixed), and an order waiting for volume holds no cash.

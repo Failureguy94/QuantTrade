@@ -9,6 +9,13 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
 
 ### Added
 
+- Partial fills limited by traded volume. A portfolio's fills in one instrument against
+  the same daily bar may take up to `PAPER_VOLUME_PARTICIPATION` (default 10%) of its
+  volume; the rest of a larger order stays `PARTIALLY_FILLED` and the worker fills it as
+  more volume trades. Trades record their bar (`quote_as_of`). The rest of a partly
+  filled order that can no longer be paid for is cancelled, keeping what filled. In the
+  web app, partly filled orders show how much has filled and can be cancelled (ADR-023).
+
 - Trading instruments priced in another currency (lifts the single-currency rule).
   Fills are converted into the portfolio's currency at the latest daily exchange rate
   from the provider (Yahoo `INRUSD=X`, or the inverse pair), recorded on the trade as
