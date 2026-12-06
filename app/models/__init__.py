@@ -6,7 +6,7 @@ from app.models.identity import (
     RefreshToken,
     User,
 )
-from app.models.market_data import MarketDataCandle
+from app.models.market_data import FxRate, MarketDataCandle
 from app.models.portfolio import (
     EquitySnapshot,
     LedgerEntry,
@@ -28,6 +28,7 @@ __all__ = [
     "Instrument",
     "ProviderSymbol",
     "MarketDataCandle",
+    "FxRate",
     "Strategy",
     "StrategyVersion",
     "Experiment",

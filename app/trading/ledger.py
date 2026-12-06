@@ -2,8 +2,10 @@
 
 Every cash or position change is posted as one balanced transaction: debits are
 positive amounts, credits negative, and the entries of a transaction sum to
-exactly zero. ``Portfolio.cash_balance`` and ``Position`` rows are operational
-projections; this ledger is the record they are reconciled against.
+exactly zero. All amounts are in the portfolio's base currency; trades in other
+currencies are converted at the rate recorded on the trade.
+``Portfolio.cash_balance`` and ``Position`` rows are operational projections;
+this ledger is the record they are reconciled against.
 
 Accounts
 --------
@@ -13,6 +15,9 @@ Accounts
                                    sold (credit balance), tagged with the instrument
 ``CONTRIBUTED_CAPITAL``  equity  — deposits less withdrawals (credit balance)
 ``REALIZED_PNL``         income  — gains are credits, losses debits
+``FX_PNL``               income  — the part of a realised gain or loss on a position
+                                   in another currency that came from the exchange
+                                   rate moving, not the price
 ``FEES``                 expense — commissions paid
 
 Callers must hold the portfolio row lock (``SELECT ... FOR UPDATE``) while
@@ -32,10 +37,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.money import ZERO, quantize
 from app.models.portfolio import LedgerEntry, LedgerTransaction, Portfolio, Position
 
-# Position cost is stored as quantity x average price, each rounded to eight
-# places, so it can differ from the ledger's exact cost by rounding dust.
-SECURITIES_TOLERANCE = Decimal("0.01")
-
 
 class LedgerAccount(StrEnum):
     CASH = "CASH"
@@ -43,6 +44,7 @@ class LedgerAccount(StrEnum):
     SHORT_POSITIONS = "SHORT_POSITIONS"
     CONTRIBUTED_CAPITAL = "CONTRIBUTED_CAPITAL"
     REALIZED_PNL = "REALIZED_PNL"
+    FX_PNL = "FX_PNL"
     FEES = "FEES"
 
 
@@ -142,34 +144,14 @@ async def account_balances(db: AsyncSession, portfolio_id: uuid.UUID) -> dict[st
     return balances
 
 
-async def securities_cost(
-    db: AsyncSession,
-    portfolio_id: uuid.UUID,
-    instrument_id: uuid.UUID,
-    account: LedgerAccount = LedgerAccount.SECURITIES,
-) -> Decimal:
-    """Signed balance of ``account`` for one instrument: the cost of a long
-    holding (SECURITIES, positive) or the proceeds owed on a short position
-    (SHORT_POSITIONS, negative)."""
-    amount = await db.scalar(
-        select(func.coalesce(func.sum(LedgerEntry.amount), 0)).where(
-            LedgerEntry.portfolio_id == portfolio_id,
-            LedgerEntry.account == account.value,
-            LedgerEntry.instrument_id == instrument_id,
-        )
-    )
-    return Decimal(amount or 0)
-
-
 async def reconcile(db: AsyncSession, portfolio: Portfolio) -> LedgerReconciliation:
     """Compare the ledger with the portfolio's cash and position projections."""
     balances = await account_balances(db, portfolio.id)
-    cost = Position.quantity * Position.average_price
     long_cost, short_cost = (
         await db.execute(
             select(
-                func.coalesce(func.sum(cost).filter(Position.quantity > 0), 0),
-                func.coalesce(func.sum(cost).filter(Position.quantity < 0), 0),
+                func.coalesce(func.sum(Position.book_cost).filter(Position.quantity > 0), 0),
+                func.coalesce(func.sum(Position.book_cost).filter(Position.quantity < 0), 0),
             ).where(Position.portfolio_id == portfolio.id)
         )
     ).one()
@@ -197,8 +179,8 @@ async def reconcile(db: AsyncSession, portfolio: Portfolio) -> LedgerReconciliat
         securities_difference=securities_difference,
         is_balanced=sum(balances.values(), ZERO) == 0,
         is_reconciled=(
-            cash_difference == 0
-            and abs(long_difference) <= SECURITIES_TOLERANCE
-            and abs(short_difference) <= SECURITIES_TOLERANCE
+            # Positions' book cost is posted to the ledger amount for amount, so
+            # the two must agree exactly.
+            cash_difference == 0 and long_difference == 0 and short_difference == 0
         ),
     )

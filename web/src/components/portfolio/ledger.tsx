@@ -63,16 +63,23 @@ export function PortfolioTrades({ portfolio }: { portfolio: Portfolio }) {
                 {formatNumber(trade.quantity, 4)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
-                {formatMoney(trade.fill_price, currency)}
+                {formatMoney(trade.fill_price, trade.currency_code)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {formatMoney(
-                  (toNumber(trade.quantity) ?? 0) * (toNumber(trade.fill_price) ?? 0),
+                  (toNumber(trade.quantity) ?? 0) *
+                    (toNumber(trade.fill_price) ?? 0) *
+                    (toNumber(trade.fx_rate) ?? 1),
                   currency,
                 )}
+                {trade.currency_code !== currency ? (
+                  <span className="block text-xs text-muted-foreground">
+                    at {Number(trade.fx_rate)} {currency}/{trade.currency_code}
+                  </span>
+                ) : null}
               </TableCell>
               <TableCell className="text-right tabular-nums">
-                {formatMoney(trade.commission, currency)}
+                {formatMoney(trade.commission, trade.currency_code)}
               </TableCell>
             </TableRow>
           ))}

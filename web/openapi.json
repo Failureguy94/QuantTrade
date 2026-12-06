@@ -1609,6 +1609,16 @@
             "title": "Average Price",
             "type": "string"
           },
+          "book_cost": {
+            "description": "Cost in the portfolio's currency (negative for a short: proceeds owed).",
+            "title": "Book Cost",
+            "type": "string"
+          },
+          "currency_code": {
+            "description": "The instrument's currency; average_price is in it.",
+            "title": "Currency Code",
+            "type": "string"
+          },
           "instrument_id": {
             "format": "uuid",
             "title": "Instrument Id",
@@ -1626,13 +1636,16 @@
         "required": [
           "instrument_id",
           "symbol",
+          "currency_code",
           "quantity",
-          "average_price"
+          "average_price",
+          "book_cost"
         ],
         "title": "PositionRead",
         "type": "object"
       },
       "PositionValuationRead": {
+        "description": "Prices are in the instrument's currency; cost_basis, market_value and\nunrealized_pnl in the portfolio's, converted at fx_rate.",
         "properties": {
           "average_price": {
             "title": "Average Price",
@@ -1640,6 +1653,15 @@
           },
           "cost_basis": {
             "title": "Cost Basis",
+            "type": "string"
+          },
+          "currency_code": {
+            "title": "Currency Code",
+            "type": "string"
+          },
+          "fx_rate": {
+            "description": "Units of the portfolio's currency per unit of the instrument's.",
+            "title": "Fx Rate",
             "type": "string"
           },
           "instrument_id": {
@@ -1687,10 +1709,12 @@
         "required": [
           "instrument_id",
           "symbol",
+          "currency_code",
           "quantity",
           "average_price",
           "cost_basis",
           "market_price",
+          "fx_rate",
           "market_value",
           "unrealized_pnl",
           "price_as_of",
@@ -2304,6 +2328,7 @@
             "type": "string"
           },
           "currency_code": {
+            "description": "Currency of fill_price, commission and slippage.",
             "title": "Currency Code",
             "type": "string"
           },
@@ -2314,6 +2339,11 @@
           },
           "fill_price": {
             "title": "Fill Price",
+            "type": "string"
+          },
+          "fx_rate": {
+            "description": "Units of the portfolio's currency per unit of currency_code at the fill.",
+            "title": "Fx Rate",
             "type": "string"
           },
           "id": {
@@ -2354,6 +2384,7 @@
           "commission",
           "slippage",
           "currency_code",
+          "fx_rate",
           "executed_at"
         ],
         "title": "TradeRead",

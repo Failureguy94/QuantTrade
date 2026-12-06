@@ -9,6 +9,17 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
 
 ### Added
 
+- Trading instruments priced in another currency (lifts the single-currency rule).
+  Fills are converted into the portfolio's currency at the latest daily exchange rate
+  from the provider (Yahoo `INRUSD=X`, or the inverse pair), recorded on the trade as
+  `fx_rate` and kept in a new `fx_rates` table, which also serves as the fallback when
+  the provider is down. Positions gain `book_cost` in the portfolio's currency, and the
+  ledger reconciles against it exactly (no rounding tolerance any more). Realised
+  results on foreign positions are split between `REALIZED_PNL` (price) and a new
+  `FX_PNL` account (exchange rate). Valuations and risk reports convert at current and
+  historical rates. The web app offers every instrument and shows prices in their own
+  currency with the rate used (ADR-022).
+
 - Paper short selling, per portfolio (`allow_short`, off by default). Selling beyond
   the holding opens a short position; 150% of its opening value is held from cash as
   collateral (`PAPER_SHORT_MARGIN_RATE`); buying covers it, and one order can flip a

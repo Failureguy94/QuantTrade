@@ -56,8 +56,14 @@ class PortfolioAllocation(UUIDPrimaryKey, TimestampMixin, Base):
 
 
 class Position(UUIDPrimaryKey, TimestampMixin, Base):
-    """Holding in one instrument. ``quantity`` is negative for a short position;
-    ``average_price`` is always positive (the average price it was opened at)."""
+    """Holding in one instrument. ``quantity`` is negative for a short position.
+
+    ``average_price`` is in the instrument's currency and always positive (the
+    average price it was opened at). ``book_cost`` is what the position cost in
+    the portfolio's base currency, at the exchange rates of the opening trades:
+    positive for a long, negative (proceeds owed) for a short. It always equals
+    the ledger's SECURITIES or SHORT_POSITIONS balance for the instrument.
+    """
 
     __tablename__ = "positions"
     __table_args__ = (
@@ -73,6 +79,7 @@ class Position(UUIDPrimaryKey, TimestampMixin, Base):
     )
     quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
     average_price: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    book_cost: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
 
 
 class Order(UUIDPrimaryKey, TimestampMixin, Base):
@@ -127,11 +134,16 @@ class OrderEvent(UUIDPrimaryKey, Base):
 
 
 class Trade(UUIDPrimaryKey, Base):
+    """One fill. Prices and amounts are in ``currency_code``, the instrument's
+    currency; ``fx_rate`` converted them to the portfolio's base currency (units
+    of base currency per unit of trade currency, 1 when they are the same)."""
+
     __tablename__ = "trades"
     __table_args__ = (
         Index("ix_trades_order_executed", "order_id", "executed_at"),
         CheckConstraint("quantity > 0", name="ck_trade_positive_quantity"),
         CheckConstraint("fill_price > 0", name="ck_trade_positive_fill_price"),
+        CheckConstraint("fx_rate > 0", name="ck_trade_positive_fx_rate"),
     )
 
     order_id: Mapped[uuid.UUID] = mapped_column(
@@ -142,6 +154,9 @@ class Trade(UUIDPrimaryKey, Base):
     commission: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=0)
     slippage: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=0)
     currency_code: Mapped[str] = mapped_column(String(3), nullable=False)
+    fx_rate: Mapped[Decimal] = mapped_column(
+        Numeric(24, 10), nullable=False, default=Decimal("1"), server_default="1"
+    )
     executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

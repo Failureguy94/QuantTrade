@@ -45,6 +45,12 @@ class MarketDataProvider(ABC):
         """
         raise NotImplementedError
 
+    def fx_symbol(self, base_currency: str, quote_currency: str) -> str | None:
+        """Provider symbol whose bars are the price of one ``base_currency`` in
+        ``quote_currency`` (Yahoo: EUR, USD -> 'EURUSD=X'), or None if the provider
+        has no exchange rates."""
+        return None
+
     @abstractmethod
     async def fetch_historical_bars(
         self,

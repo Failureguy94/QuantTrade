@@ -128,6 +128,7 @@ async def test_financial_precision_position_and_average_price(db_session: AsyncS
         instrument_id=inst.id,
         quantity=fractional_qty,
         average_price=high_avg_price,
+        book_cost=(fractional_qty * high_avg_price).quantize(Decimal("0.00000001")),
     )
     db_session.add(pos)
     await db_session.flush()

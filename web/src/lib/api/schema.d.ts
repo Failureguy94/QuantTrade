@@ -1541,6 +1541,16 @@ export interface components {
             /** Average Price */
             average_price: string;
             /**
+             * Book Cost
+             * @description Cost in the portfolio's currency (negative for a short: proceeds owed).
+             */
+            book_cost: string;
+            /**
+             * Currency Code
+             * @description The instrument's currency; average_price is in it.
+             */
+            currency_code: string;
+            /**
              * Instrument Id
              * Format: uuid
              */
@@ -1550,12 +1560,23 @@ export interface components {
             /** Symbol */
             symbol: string;
         };
-        /** PositionValuationRead */
+        /**
+         * PositionValuationRead
+         * @description Prices are in the instrument's currency; cost_basis, market_value and
+         *     unrealized_pnl in the portfolio's, converted at fx_rate.
+         */
         PositionValuationRead: {
             /** Average Price */
             average_price: string;
             /** Cost Basis */
             cost_basis: string;
+            /** Currency Code */
+            currency_code: string;
+            /**
+             * Fx Rate
+             * @description Units of the portfolio's currency per unit of the instrument's.
+             */
+            fx_rate: string;
             /**
              * Instrument Id
              * Format: uuid
@@ -1841,7 +1862,10 @@ export interface components {
         TradeRead: {
             /** Commission */
             commission: string;
-            /** Currency Code */
+            /**
+             * Currency Code
+             * @description Currency of fill_price, commission and slippage.
+             */
             currency_code: string;
             /**
              * Executed At
@@ -1850,6 +1874,11 @@ export interface components {
             executed_at: string;
             /** Fill Price */
             fill_price: string;
+            /**
+             * Fx Rate
+             * @description Units of the portfolio's currency per unit of currency_code at the fill.
+             */
+            fx_rate: string;
             /**
              * Id
              * Format: uuid

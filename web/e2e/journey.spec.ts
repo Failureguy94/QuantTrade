@@ -173,9 +173,22 @@ test("from a new account to a measured result", async ({ page }) => {
   await page.getByRole("button", { name: "Sell AAPL", exact: true }).click();
   await expect(page.getByRole("cell", { name: "filled" })).toHaveCount(2);
 
+  // A rupee-priced share in this dollar portfolio is converted at the exchange rate.
+  const reliance = await field(page, "Instrument")
+    .locator("option", { hasText: "RELIANCE" })
+    .first()
+    .getAttribute("value");
+  await field(page, "Instrument").selectOption(reliance!);
+  await field(page, "Side").selectOption("BUY");
+  await field(page, "Quantity").fill("2");
+  await page.getByRole("button", { name: "Buy RELIANCE", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "filled" })).toHaveCount(3);
+
   await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByRole("cell", { name: "AAPL Short" })).toBeVisible();
   await expect(text(page, /held as short collateral/)).toBeVisible();
+  await expect(page.getByRole("cell", { name: "RELIANCE", exact: true })).toBeVisible();
+  await expect(text(page, /USD\/INR/).first()).toBeVisible();
   await snap(page, "portfolio");
 
   await page.getByRole("tab", { name: "Trades" }).click();

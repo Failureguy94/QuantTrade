@@ -95,6 +95,9 @@ class YahooFinanceProvider(MarketDataProvider):
             return clean_ticker.replace(".", "-")
         return clean_ticker
 
+    def fx_symbol(self, base_currency: str, quote_currency: str) -> str | None:
+        return f"{base_currency.upper()}{quote_currency.upper()}=X"
+
     async def fetch_historical_bars(
         self,
         provider_symbol: str,

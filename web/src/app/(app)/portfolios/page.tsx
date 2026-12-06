@@ -40,7 +40,7 @@ function CreatePortfolioDialog({ onClose }: { onClose: () => void }) {
   const [capital, setCapital] = useState("100000");
   const [allowShort, setAllowShort] = useState(false);
 
-  // A portfolio trades instruments in its own currency, so offer the ones that exist.
+  // Offer the currencies instruments are priced in.
   const currencies = [
     ...new Set(["USD", ...(instruments.data?.items ?? []).map((item) => item.currency_code)]),
   ].sort();
@@ -51,7 +51,8 @@ function CreatePortfolioDialog({ onClose }: { onClose: () => void }) {
         <DialogHeader>
           <DialogTitle>New paper portfolio</DialogTitle>
           <DialogDescription>
-            Simulated money only. A portfolio trades instruments priced in its own currency.
+            Simulated money only. Cash is kept in this currency; instruments priced in another
+            are converted at the latest exchange rate when they trade.
           </DialogDescription>
         </DialogHeader>
         <form

@@ -368,6 +368,7 @@ async def test_position_order_and_trade_relationships(db_session: AsyncSession):
         instrument_id=inst.id,
         quantity=Decimal("150.00000000"),
         average_price=Decimal("650.50000000"),
+        book_cost=Decimal("97575.00000000"),
     )
     db_session.add(pos)
     await db_session.flush()

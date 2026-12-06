@@ -94,3 +94,31 @@ class MarketDataCandle(UUIDPrimaryKey, Base):
     )
 
     instrument = relationship("Instrument", backref="candles")
+
+
+class FxRate(UUIDPrimaryKey, Base):
+    """Daily exchange rate: ``rate`` units of ``quote_currency`` per one unit of
+    ``base_currency`` (EUR/USD 1.08 means one euro costs 1.08 dollars).
+
+    Written whenever a rate is fetched for a trade or a valuation, so every rate
+    the system used can be traced, and read back when the provider is unreachable.
+    One row per pair and bar; the bar's rate is updated while it is still forming.
+    """
+
+    __tablename__ = "fx_rates"
+    __table_args__ = (
+        UniqueConstraint(
+            "base_currency", "quote_currency", "observed_at", name="uq_fx_rates_pair_observed"
+        ),
+        CheckConstraint("rate > 0", name="ck_fx_rates_positive_rate"),
+    )
+
+    base_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    quote_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+

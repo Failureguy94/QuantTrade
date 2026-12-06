@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.market_data.exceptions import ProviderConnectionError
 from app.models.market_data import MarketDataCandle
 from app.models.portfolio import LedgerEntry, Order, OrderEvent, Portfolio
+from app.trading.fx import FxService
 from app.trading.orders import (
     ALLOWED_TRANSITIONS,
     InvalidOrderTransitionError,
@@ -316,13 +317,13 @@ async def test_orders_the_account_cannot_support_are_rejected(
     assert oversell.json()["status"] == "REJECTED"
     assert "2.00000000 held" in oversell.json()["rejection_reason"]
 
-    # INR instrument in a USD portfolio: FX is not implemented, so it is refused.
+    # INR instrument in a USD portfolio with no INR/USD rate to convert at.
     fake_provider.set_quote("RELIANCE.NS", "2900")
     cross = await place(
         async_client, headers, portfolio_id, instruments["XNSE:RELIANCE"].id, "BUY", "1"
     )
     assert cross.json()["status"] == "REJECTED"
-    assert "cross-currency" in cross.json()["rejection_reason"]
+    assert "No usable exchange rate" in cross.json()["rejection_reason"]
 
     # No quote at all for MSFT.
     unpriced = await place(
@@ -952,6 +953,149 @@ async def test_shorts_add_up_at_a_blended_price(
     assert D(ledger["balances"]["SHORT_POSITIONS"]) == D("-2099.58") + 5 * D("104.979")
     assert D(ledger["balances"]["REALIZED_PNL"]) == 5 * D("100.02") - 5 * D("104.979")
     assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+
+# ---------------------------------------------------------------------------
+# Instruments in another currency
+# ---------------------------------------------------------------------------
+async def ledger_descriptions(client: AsyncClient, headers: dict, portfolio_id: str) -> list[str]:
+    response = await client.get(f"{BASE}/{portfolio_id}/ledger", headers=headers)
+    return [tx["description"] for tx in response.json()]
+
+
+async def test_foreign_instrument_is_converted_and_fx_pnl_is_split_out(
+    async_client: AsyncClient, account, instruments, fake_provider: FakeProvider
+):
+    portfolio_id, headers, _ = account
+    reliance = instruments["XNSE:RELIANCE"]
+    fake_provider.set_quote("RELIANCE.NS", "2900")
+    fake_provider.set_fx("INR", "USD", "0.012")
+
+    # 2900 * 1.0002 = 2900.58 INR; 29005.80 INR is 348.0696 USD, commission 0.1740348 USD.
+    bought = await place(async_client, headers, portfolio_id, reliance.id, "BUY", "10")
+    assert bought.json()["status"] == "FILLED", bought.text
+    trade = (await async_client.get(f"{BASE}/{portfolio_id}/trades", headers=headers)).json()[0]
+    assert trade["currency_code"] == "INR"
+    assert D(trade["fill_price"]) == D("2900.58")
+    assert D(trade["commission"]) == D("14.5029")  # in INR, like the price
+    assert D(trade["fx_rate"]) == D("0.012")
+    assert await cash(async_client, headers, portfolio_id) == D("99651.7563652")
+
+    position = (await positions_by_symbol(async_client, headers, portfolio_id))["RELIANCE"]
+    assert position["currency_code"] == "INR"
+    assert D(position["average_price"]) == D("2900.58")
+    assert D(position["book_cost"]) == D("348.0696")
+    ledger = await balances(async_client, headers, portfolio_id)
+    assert D(ledger["balances"]["SECURITIES"]) == D("348.0696")
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+    # The price rises 3.4% and the rupee 4.2%: both show in the dollar valuation.
+    fake_provider.set_quote("RELIANCE.NS", "3000")
+    fake_provider.set_fx("INR", "USD", "0.0125")
+    valuation = (
+        await async_client.get(f"{BASE}/{portfolio_id}/valuation", headers=headers)
+    ).json()
+    held = valuation["positions"][0]
+    assert (held["currency_code"], D(held["market_price"]), D(held["fx_rate"])) == (
+        "INR",
+        D("3000"),
+        D("0.0125"),
+    )
+    assert D(held["market_value"]) == D("375")
+    assert D(held["cost_basis"]) == D("348.0696")
+    assert D(held["unrealized_pnl"]) == D("26.9304")
+
+    # Sell at 2999.40 INR = 374.925 USD. The 26.8554 gain splits into the price
+    # move (988.20 INR at today's rate) and the rupee's rise on the cost.
+    sold = await place(async_client, headers, portfolio_id, reliance.id, "SELL", "10")
+    assert sold.json()["status"] == "FILLED"
+    ledger = await balances(async_client, headers, portfolio_id)
+    assert D(ledger["balances"]["SECURITIES"]) == 0
+    assert D(ledger["balances"]["REALIZED_PNL"]) == D("-12.3525")
+    assert D(ledger["balances"]["FX_PNL"]) == D("-14.5029")  # 29005.80 INR x 0.0005
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+    fees = D(ledger["balances"]["FEES"])
+    assert await cash(async_client, headers, portfolio_id) == (
+        D("100000") + D("26.8554") - fees
+    ) == D("100026.4939027")
+
+    assert "Buy 10 RELIANCE @ 2900.58000000 INR (0.012 USD/INR)" in await ledger_descriptions(
+        async_client, headers, portfolio_id
+    )
+    detail = (
+        await async_client.get(
+            f"{BASE}/{portfolio_id}/orders/{sold.json()['id']}", headers=headers
+        )
+    ).json()
+    assert "converted at 0.0125 USD/INR" in detail["events"][-1]["reason"]
+
+
+async def test_same_currency_trades_never_post_fx_pnl(
+    async_client: AsyncClient, account, fake_provider: FakeProvider
+):
+    portfolio_id, headers, aapl = account
+    await place(async_client, headers, portfolio_id, aapl.id, "BUY", "3")
+    fake_provider.set_quote("AAPL", "250")
+    await place(async_client, headers, portfolio_id, aapl.id, "SELL", "3")
+    trades = (await async_client.get(f"{BASE}/{portfolio_id}/trades", headers=headers)).json()
+    assert {D(trade["fx_rate"]) for trade in trades} == {1}
+    ledger = await balances(async_client, headers, portfolio_id)
+    assert D(ledger["balances"]["FX_PNL"]) == 0
+    assert D(ledger["balances"]["REALIZED_PNL"]) < 0  # a gain
+
+
+async def test_foreign_short_holds_collateral_in_the_portfolio_currency(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    reliance = instruments["XNSE:RELIANCE"]
+    fake_provider.set_quote("RELIANCE.NS", "2900")
+    fake_provider.set_fx("INR", "USD", "0.012")
+    portfolio_id = await open_short_portfolio(async_client, auth_headers)
+
+    # Short 10 @ 2899.42 INR = 347.9304 USD owed; 150% of it is held.
+    short = await place(async_client, auth_headers, portfolio_id, reliance.id, "SELL", "10")
+    assert short.json()["status"] == "FILLED", short.text
+    position = (await positions_by_symbol(async_client, auth_headers, portfolio_id))["RELIANCE"]
+    assert D(position["book_cost"]) == D("-347.9304")
+    valuation = (
+        await async_client.get(f"{BASE}/{portfolio_id}/valuation", headers=auth_headers)
+    ).json()
+    assert D(valuation["cash_reserved"]) == D("521.8956")
+
+    # The rupee falls: buying back at the same INR price costs fewer dollars.
+    fake_provider.set_fx("INR", "USD", "0.011")
+    cover = await place(async_client, auth_headers, portfolio_id, reliance.id, "BUY", "10")
+    assert cover.json()["status"] == "FILLED"
+    ledger = await balances(async_client, auth_headers, portfolio_id)
+    assert D(ledger["balances"]["SHORT_POSITIONS"]) == 0
+    assert D(ledger["balances"]["REALIZED_PNL"]) == D("0.1276")  # paid 11.60 INR more
+    assert D(ledger["balances"]["FX_PNL"]) == D("-28.9942")  # 28994.20 INR x 0.001
+    assert ledger["is_balanced"] and ledger["is_reconciled"]
+
+
+async def test_resting_foreign_order_fills_at_the_last_stored_rate(
+    async_client: AsyncClient, account, instruments, fake_provider: FakeProvider
+):
+    portfolio_id, headers, _ = account
+    reliance = instruments["XNSE:RELIANCE"]
+    fake_provider.set_quote("RELIANCE.NS", "2900")
+    fake_provider.set_fx("INR", "USD", "0.012")
+    resting = await place(
+        async_client, headers, portfolio_id, reliance.id, "BUY", "1", limit_price="2800"
+    )
+    assert resting.json()["status"] == "OPEN"  # the rate it fetched was recorded
+
+    # The price comes into range, but the provider no longer quotes the rupee.
+    fake_provider.set_quote("RELIANCE.NS", "2750")
+    del fake_provider.quotes["INRUSD=X"]
+    FxService.clear_cache()
+    changed = (
+        await async_client.post(f"{BASE}/{portfolio_id}/orders/process", headers=headers)
+    ).json()
+    assert [order["status"] for order in changed] == ["FILLED"]
+    order_url = f"{BASE}/{portfolio_id}/orders/{resting.json()['id']}"
+    detail = (await async_client.get(order_url, headers=headers)).json()
+    assert "converted at 0.012 USD/INR from STORE" in detail["events"][-1]["reason"]
 
 
 # ---------------------------------------------------------------------------

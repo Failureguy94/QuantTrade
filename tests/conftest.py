@@ -16,6 +16,7 @@ from app.db.session import get_db
 from app.main import app as fastapi_app
 from app.market_data.seed import seed_market_reference_data
 from app.models.identity import Exchange, Instrument, User
+from app.trading.fx import FxService
 from app.trading.quotes import QuoteService
 from app.worker import Worker
 from helpers import FakeProvider
@@ -131,8 +132,10 @@ def sent_emails(async_client: AsyncClient) -> list[Email]:
 @pytest.fixture(autouse=True)
 def _clear_quote_cache():
     QuoteService.clear_cache()
+    FxService.clear_cache()
     yield
     QuoteService.clear_cache()
+    FxService.clear_cache()
 
 
 @pytest.fixture

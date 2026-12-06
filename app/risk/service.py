@@ -32,6 +32,7 @@ from app.risk.metrics import (
     monte_carlo_var,
     parametric_var,
 )
+from app.trading.fx import FxService, FxUnavailableError
 from app.trading.portfolios import get_owned_portfolio
 
 
@@ -155,7 +156,7 @@ class RiskService:
         portfolio = await get_owned_portfolio(self.db, user_id, portfolio_id)
         rows = (
             await self.db.execute(
-                select(Position, Instrument.symbol)
+                select(Position, Instrument.symbol, Instrument.currency_code)
                 .join(Instrument, Instrument.id == Position.instrument_id)
                 .where(Position.portfolio_id == portfolio.id)
                 .order_by(Instrument.symbol)
@@ -163,6 +164,7 @@ class RiskService:
         ).all()
         if not rows:
             raise UnprocessableError("Portfolio has no positions to analyse")
+        fx = FxService(self.db, self.market_data.get_provider())
 
         end = datetime.now(UTC)
         # lookback is in trading days; widen to calendar days with a holiday margin.
@@ -170,7 +172,7 @@ class RiskService:
         closes: dict[str, pd.Series] = {}
         fingerprints: dict[str, str] = {}
         warnings: list[str] = []
-        for position, symbol in rows:
+        for position, symbol, currency in rows:
             _, bars, fingerprint, notes = await self.market_data.get_covering_market_data(
                 position.instrument_id,
                 interval="1d",
@@ -182,10 +184,15 @@ class RiskService:
             if not bars:
                 raise UnprocessableError(f"No price history is available for {symbol}")
             key = str(position.instrument_id)
-            closes[key] = pd.Series(
+            series = pd.Series(
                 [float(bar.close) for bar in bars],
                 index=[bar.timestamp.date() for bar in bars],
             )
+            if currency != portfolio.base_currency:
+                series = await self._in_base_currency(
+                    fx, series, symbol, currency, portfolio.base_currency, start, end, warnings
+                )
+            closes[key] = series
             fingerprints[key] = fingerprint
             warnings.extend(f"{symbol}: {note}" for note in notes)
 
@@ -201,7 +208,7 @@ class RiskService:
         market_values = {
             str(position.instrument_id): position.quantity
             * Decimal(str(last_prices[str(position.instrument_id)]))
-            for position, _ in rows
+            for position, _, _ in rows
         }
         equity = quantize(portfolio.cash_balance + sum(market_values.values(), Decimal("0")))
         if equity <= 0:
@@ -224,7 +231,7 @@ class RiskService:
         except RiskInputError as exc:
             raise UnprocessableError(str(exc)) from exc
 
-        symbols = {str(position.instrument_id): symbol for position, symbol in rows}
+        symbols = {str(position.instrument_id): symbol for position, symbol, _ in rows}
         results.update(
             {
                 "subject": "PORTFOLIO",
@@ -251,6 +258,49 @@ class RiskService:
             results=results,
             portfolio_id=portfolio.id,
         )
+
+    @staticmethod
+    async def _in_base_currency(
+        fx: FxService,
+        closes: pd.Series,
+        symbol: str,
+        currency: str,
+        base_currency: str,
+        start: datetime,
+        end: datetime,
+        warnings: list[str],
+    ) -> pd.Series:
+        """Prices converted day by day, so the returns include the currency's moves.
+
+        Without a rate history the latest rate is applied throughout: the report
+        then leaves out exchange-rate risk for this position and says so.
+        """
+        try:
+            history = await fx.history(currency, base_currency, start, end)
+        except FxUnavailableError:
+            history = {}
+        if history:
+            rates = pd.Series({day: float(rate) for day, rate in history.items()}).sort_index()
+            if rates.index[0] > closes.index[0]:
+                warnings.append(
+                    f"{symbol}: {currency}/{base_currency} rates start on "
+                    f"{rates.index[0].isoformat()}; earlier prices use that day's rate"
+                )
+            # Markets and currencies keep different calendars: carry the last rate.
+            aligned = rates.reindex(rates.index.union(closes.index)).ffill().bfill()
+            return closes * aligned.reindex(closes.index)
+        try:
+            latest = await fx.get_rate(currency, base_currency)
+        except FxUnavailableError as exc:
+            raise UnprocessableError(
+                f"{symbol} is priced in {currency} and cannot be converted to "
+                f"{base_currency}: {exc}"
+            ) from exc
+        warnings.append(
+            f"{symbol}: no {currency}/{base_currency} rate history, so exchange-rate "
+            "risk is not included for it"
+        )
+        return closes * float(latest.rate)
 
     async def create_experiment_report(
         self, user_id: uuid.UUID, experiment_id: uuid.UUID, params: RiskParameters

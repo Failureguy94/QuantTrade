@@ -180,3 +180,30 @@ even if that leaves cash negative, because refusing would trap the account in it
 riskiest position. Short selling is off by default because it changes what a SELL can
 do; switching it off later blocks new short sales but never prevents covering.
 
+## ADR-022: One cash currency per portfolio, trades converted at the daily rate
+
+A portfolio keeps its cash in its base currency only. An order for an instrument in
+another currency is priced, limited and filled in that currency, then converted into
+the base currency at the latest daily close of the currency pair, as a broker that
+converts automatically would. The alternative, a cash balance per currency with
+explicit conversions, models a real multi-currency account more closely but makes
+every cash check, the collateral rule and the ledger multi-dimensional, for little
+gain in a paper account. The cost is realism: there is no conversion spread or fee,
+and the rate is a daily close, not the rate at the moment of the fill.
+
+Rates come through the market data provider (`fx_symbol` on the provider interface;
+Yahoo's `BASEQUOTE=X` bars), trying the inverse pair when the direct one has no data,
+so no second data vendor is needed. They are recorded in `fx_rates` and on each
+trade, which makes every conversion auditable and gives a fallback when the provider
+is down, with the same age limit as quotes.
+
+A position records its `book_cost` in the base currency, at the rates of the trades
+that opened it, beside its average price in the instrument's currency. Booking posts
+exactly that cost to and from the ledger, so reconciliation is exact rather than
+within a tolerance. When a foreign position is reduced, the realised result is split:
+the price move valued at today's rate is `REALIZED_PNL`, and the remainder, the
+rate's move on the original cost, is `FX_PNL`. Same-currency trades use a rate of 1
+and never touch `FX_PNL`. Short collateral is based on book cost, so it is in the base
+currency too. Risk reports convert each position's price history with the pair's rate
+history, so currency risk is part of the VaR.
+

@@ -60,6 +60,7 @@ def _trade_reads(rows) -> list[TradeRead]:
             commission=trade.commission,
             slippage=trade.slippage,
             currency_code=trade.currency_code,
+            fx_rate=trade.fx_rate,
             executed_at=trade.executed_at,
         )
         for trade, instrument_id, side in rows
@@ -165,7 +166,7 @@ async def list_positions(
 ):
     portfolio = await portfolio_service.get_owned_portfolio(db, current_user.id, portfolio_id)
     stmt = (
-        select(Position, Instrument.symbol)
+        select(Position, Instrument.symbol, Instrument.currency_code)
         .join(Instrument, Instrument.id == Position.instrument_id)
         .where(Position.portfolio_id == portfolio.id)
         .order_by(Instrument.symbol)
@@ -174,10 +175,12 @@ async def list_positions(
         PositionRead(
             instrument_id=position.instrument_id,
             symbol=symbol,
+            currency_code=currency,
             quantity=position.quantity,
             average_price=position.average_price,
+            book_cost=position.book_cost,
         )
-        for position, symbol in (await db.execute(stmt)).all()
+        for position, symbol, currency in (await db.execute(stmt)).all()
     ]
 
 

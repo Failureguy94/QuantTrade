@@ -4,6 +4,11 @@ Scope (ADR-006): only ``PAPER`` portfolios can be traded, and nothing here talks
 to a broker. Orders fill in full against a reference quote, moved against the
 trader by the configured slippage and charged the configured commission.
 
+An instrument priced in another currency than the portfolio (ADR-022) fills in
+its own currency; the trade is converted into the portfolio's currency at the
+latest daily exchange rate, which is recorded on the trade. Cash is held in the
+portfolio's currency only.
+
 Short selling (ADR-021) is off unless the portfolio has ``allow_short``. A short
 is a negative position; its sale proceeds are credited to cash, and cash worth
 (1 + ``paper_short_margin_rate``) x the short's opening value is held back as
@@ -32,16 +37,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
-from app.core.money import bps_to_rate, quantize
+from app.core.money import ZERO, bps_to_rate, quantize
 from app.models.identity import Instrument
 from app.models.portfolio import Order, OrderEvent, Portfolio, Position, Trade
-from app.trading.ledger import (
-    LedgerAccount,
-    LedgerKind,
-    Posting,
-    post_transaction,
-    securities_cost,
-)
+from app.trading.fx import FxRate, FxService, FxUnavailableError
+from app.trading.ledger import LedgerAccount, LedgerKind, Posting, post_transaction
 from app.trading.portfolios import (
     ACCOUNT_MODE_PAPER,
     get_owned_portfolio,
@@ -106,39 +106,78 @@ class OrderRequest:
     limit_price: Decimal | None = None
 
 
-def _collateral(quantity: Decimal, average_price: Decimal) -> Decimal:
-    """Cash held against a position: nothing for a long, (1 + margin) x value for a short."""
+def _rate_text(rate: Decimal) -> str:
+    """An exchange rate without trailing zeros: 0.0120000000 -> '0.012'."""
+    return format(rate.normalize(), "f")
+
+
+def _collateral(quantity: Decimal, book_cost: Decimal) -> Decimal:
+    """Cash held against a position: nothing for a long, (1 + margin) x book cost for a short."""
     if quantity >= 0:
-        return Decimal("0")
-    return quantize(-quantity * average_price * short_margin_multiplier())
+        return ZERO
+    return quantize(-book_cost * short_margin_multiplier())
 
 
 @dataclass(frozen=True)
-class _PositionChange:
-    """Effect of one fill on a position. Quantities are signed (short < 0) except
-    ``closed`` and ``opened``, which split the traded quantity into the part that
-    reduces the existing position and the part that grows or opens one."""
+class _Fill:
+    """Everything one fill changes, worked out before anything is written.
 
+    Prices and ``*_local`` amounts are in the instrument's currency; every other
+    amount is in the portfolio's base currency, converted at ``fx_rate``.
+    Quantities are signed (short < 0) except ``closed`` and ``opened``, which
+    split the traded quantity into the part that reduces the existing position
+    and the part that grows it or opens one on the other side.
+    """
+
+    buying: bool
+    quantity: Decimal
+    price: Decimal
+    fx_rate: Decimal
+    notional_local: Decimal
+    commission_local: Decimal
+    notional: Decimal
+    commission: Decimal
+    # The position before and after.
     before: Decimal
-    average_before: Decimal
     after: Decimal
     average_after: Decimal
+    book_before: Decimal
+    book_after: Decimal
     closed: Decimal
     opened: Decimal
+    # Base-currency amounts for the closed and opened parts.
+    released_cost: Decimal  # book cost of the closed part (signed like book_before)
+    opened_notional: Decimal
+    price_gain: Decimal  # realised from the price moving
+    fx_gain: Decimal  # realised from the exchange rate moving
 
     @classmethod
-    def of(cls, position: Position | None, delta: Decimal, price: Decimal) -> "_PositionChange":
-        before = position.quantity if position is not None else Decimal("0")
-        average_before = position.average_price if position is not None else Decimal("0")
+    def compute(
+        cls,
+        position: Position | None,
+        *,
+        buying: bool,
+        quantity: Decimal,
+        price: Decimal,
+        fx_rate: Decimal,
+        cross_currency: bool,
+        commission_rate: Decimal,
+    ) -> "_Fill":
+        notional_local = quantize(quantity * price)
+        commission_local = quantize(notional_local * commission_rate)
+        notional = quantize(notional_local * fx_rate)
+        commission = quantize(commission_local * fx_rate)
+
+        before = position.quantity if position is not None else ZERO
+        average_before = position.average_price if position is not None else ZERO
+        book_before = position.book_cost if position is not None else ZERO
+        delta = quantity if buying else -quantity
         after = before + delta
-        if before == 0 or (before > 0) == (delta > 0):
-            closed = Decimal("0")
-        else:
-            closed = min(abs(delta), abs(before))
-        opened = abs(delta) - closed
+        closed = ZERO if before == 0 or (before > 0) == buying else min(quantity, abs(before))
+        opened = quantity - closed
 
         if after == 0:
-            average_after = Decimal("0")
+            average_after = ZERO
         elif not opened:
             average_after = average_before  # reducing keeps the opening price
         elif closed or before == 0:
@@ -147,18 +186,92 @@ class _PositionChange:
             average_after = quantize(
                 (abs(before) * average_before + quantize(opened * price)) / abs(after)
             )
-        return cls(before, average_before, after, average_after, closed, opened)
 
+        closed_notional = quantize(quantize(closed * price) * fx_rate)
+        opened_notional = notional - closed_notional
+        if not closed:
+            released_cost = ZERO
+        elif after == 0 or opened:
+            released_cost = book_before  # closed out: release all of it, exactly
+        else:
+            released_cost = quantize(book_before * closed / abs(before))
 
-def _describe(change: _PositionChange, buying: bool, symbol: str, trade: Trade) -> str:
-    at = f"{trade.quantity} {symbol} @ {trade.fill_price}"
-    if buying:
-        if change.before < 0 and change.opened:
-            return f"Buy {at} (covers {change.closed} short, opens {change.opened} long)"
-        return f"Buy to cover {at}" if change.closed else f"Buy {at}"
-    if change.before > 0 and change.opened:
-        return f"Sell {at} (closes {change.closed} long, opens {change.opened} short)"
-    return f"Sell short {at}" if change.opened else f"Sell {at}"
+        # Realised gain on the closed part: proceeds less cost for a long, the
+        # proceeds owed less the cost of buying back for a short.
+        direction = 1 if before > 0 else -1
+        gain = direction * closed_notional - released_cost
+        if cross_currency and closed:
+            # The price move, valued at today's rate; the rest is the exchange rate.
+            price_gain = quantize(
+                direction
+                * (quantize(closed * price) - quantize(closed * average_before))
+                * fx_rate
+            )
+        else:
+            price_gain = gain
+
+        signed_opened = opened_notional if buying else -opened_notional
+        return cls(
+            buying=buying,
+            quantity=quantity,
+            price=price,
+            fx_rate=fx_rate,
+            notional_local=notional_local,
+            commission_local=commission_local,
+            notional=notional,
+            commission=commission,
+            before=before,
+            after=after,
+            average_after=average_after,
+            book_before=book_before,
+            book_after=book_before - released_cost + signed_opened,
+            closed=closed,
+            opened=opened,
+            released_cost=released_cost,
+            opened_notional=opened_notional,
+            price_gain=price_gain,
+            fx_gain=gain - price_gain,
+        )
+
+    @property
+    def cash(self) -> Decimal:
+        """Change in cash, base currency."""
+        if self.buying:
+            return -(self.notional + self.commission)
+        return self.notional - self.commission
+
+    def postings(self, instrument_id: uuid.UUID) -> list[Posting]:
+        """The balanced ledger lines for this fill."""
+        lines = [Posting(LedgerAccount.FEES, self.commission)]
+        if self.closed:
+            account = (
+                LedgerAccount.SECURITIES if self.before > 0 else LedgerAccount.SHORT_POSITIONS
+            )
+            lines += [
+                Posting(account, -self.released_cost, instrument_id),
+                Posting(LedgerAccount.REALIZED_PNL, -self.price_gain),
+                Posting(LedgerAccount.FX_PNL, -self.fx_gain),
+            ]
+        if self.opened:
+            lines.append(
+                Posting(LedgerAccount.SECURITIES, self.opened_notional, instrument_id)
+                if self.buying
+                else Posting(LedgerAccount.SHORT_POSITIONS, -self.opened_notional, instrument_id)
+            )
+        lines.append(Posting(LedgerAccount.CASH, self.cash))
+        return lines
+
+    def describe(self, symbol: str, currency: str, base_currency: str) -> str:
+        at = f"{self.quantity} {symbol} @ {self.price}"
+        if currency != base_currency:
+            at += f" {currency} ({_rate_text(self.fx_rate)} {base_currency}/{currency})"
+        if self.buying:
+            if self.before < 0 and self.opened:
+                return f"Buy {at}: covers {self.closed} short, opens {self.opened} long"
+            return f"Buy to cover {at}" if self.closed else f"Buy {at}"
+        if self.before > 0 and self.opened:
+            return f"Sell {at}: closes {self.closed} long, opens {self.opened} short"
+        return f"Sell short {at}" if self.opened else f"Sell {at}"
 
 
 class OrderService:
@@ -169,9 +282,11 @@ class OrderService:
         *,
         commission_bps: Decimal | None = None,
         slippage_bps: Decimal | None = None,
+        fx: FxService | None = None,
     ) -> None:
         self.db = db
         self.quotes = quotes
+        self.fx = fx or FxService(db, quotes.provider)
         self.commission_rate = bps_to_rate(
             settings.paper_commission_bps if commission_bps is None else commission_bps
         )
@@ -271,7 +386,7 @@ class OrderService:
         await self.db.flush()
         await self._record_event(order, None, OrderStatus.PENDING, "Order received")
 
-        problem = self._pre_trade_check(portfolio, instrument)
+        problem = self._pre_trade_check(instrument)
         if problem is not None:
             await self._transition(order, OrderStatus.REJECTED, problem)
             return order, True
@@ -281,8 +396,15 @@ class OrderService:
         except QuoteUnavailableError as exc:
             await self._transition(order, OrderStatus.REJECTED, f"No usable price: {exc}")
             return order, True
+        try:
+            rate = await self.fx.get_rate(instrument.currency_code, portfolio.base_currency)
+        except FxUnavailableError as exc:
+            await self._transition(
+                order, OrderStatus.REJECTED, f"No usable exchange rate: {exc}"
+            )
+            return order, True
 
-        await self._execute(order, portfolio, instrument, quote)
+        await self._execute(order, portfolio, instrument, quote, rate)
         return order, True
 
     @staticmethod
@@ -296,14 +418,9 @@ class OrderService:
         )
 
     @staticmethod
-    def _pre_trade_check(portfolio: Portfolio, instrument: Instrument) -> str | None:
+    def _pre_trade_check(instrument: Instrument) -> str | None:
         if not instrument.is_active:
             return "Instrument is not active"
-        if instrument.currency_code != portfolio.base_currency:
-            return (
-                f"Instrument trades in {instrument.currency_code} but the portfolio is in "
-                f"{portfolio.base_currency}; cross-currency orders are not supported"
-            )
         return None
 
     # ---------------------------------------------------------------- execute
@@ -323,7 +440,12 @@ class OrderService:
         return max(slipped, limit) if quote.price >= limit else None
 
     async def _execute(
-        self, order: Order, portfolio: Portfolio, instrument: Instrument, quote: Quote
+        self,
+        order: Order,
+        portfolio: Portfolio,
+        instrument: Instrument,
+        quote: Quote,
+        rate: FxRate,
     ) -> None:
         price = self._fill_price(order, quote)
         if price is None:
@@ -335,10 +457,6 @@ class OrderService:
                 )
             return
 
-        buying = order.side == OrderSide.BUY.value
-        quantity = order.quantity - order.filled_quantity
-        notional = quantize(quantity * price)
-        commission = quantize(notional * self.commission_rate)
         position = (
             await self.db.execute(
                 select(Position)
@@ -350,78 +468,79 @@ class OrderService:
                 .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
-        change = _PositionChange.of(position, quantity if buying else -quantity, price)
-
-        problem = await self._funding_problem(
-            portfolio, change, buying=buying, notional=notional, commission=commission
+        cross_currency = instrument.currency_code != portfolio.base_currency
+        fill = _Fill.compute(
+            position,
+            buying=order.side == OrderSide.BUY.value,
+            quantity=order.quantity - order.filled_quantity,
+            price=price,
+            fx_rate=rate.rate,
+            cross_currency=cross_currency,
+            commission_rate=self.commission_rate,
         )
+
+        problem = await self._funding_problem(portfolio, fill)
         if problem is not None:
             await self._transition(order, OrderStatus.REJECTED, problem)
             return
 
-        executed_at = datetime.now(UTC)
         trade = Trade(
             order_id=order.id,
-            quantity=quantity,
+            quantity=fill.quantity,
             fill_price=price,
-            commission=commission,
-            slippage=quantize(quantity * abs(price - quote.price)),
+            commission=fill.commission_local,
+            slippage=quantize(fill.quantity * abs(price - quote.price)),
             currency_code=instrument.currency_code,
-            executed_at=executed_at,
+            fx_rate=rate.rate,
+            executed_at=datetime.now(UTC),
         )
         self.db.add(trade)
         await self.db.flush()
 
-        await self._book(portfolio, instrument, position, change, trade, notional, buying)
+        await self._book(portfolio, instrument, position, fill, trade)
 
         order.filled_quantity = order.quantity
-        await self._transition(
-            order,
-            OrderStatus.FILLED,
-            f"Filled {quantity} @ {price} (reference {quote.price} from {quote.source})",
-        )
+        reason = f"Filled {fill.quantity} @ {price} (reference {quote.price} from {quote.source})"
+        if cross_currency:
+            reason += (
+                f"; converted at {_rate_text(rate.rate)} {portfolio.base_currency}/"
+                f"{instrument.currency_code} from {rate.source}"
+            )
+        await self._transition(order, OrderStatus.FILLED, reason)
 
-    async def _funding_problem(
-        self,
-        portfolio: Portfolio,
-        change: "_PositionChange",
-        *,
-        buying: bool,
-        notional: Decimal,
-        commission: Decimal,
-    ) -> str | None:
+    async def _funding_problem(self, portfolio: Portfolio, fill: _Fill) -> str | None:
         """Why the account cannot take this fill, or None if it can.
 
         Cash held as collateral for short positions cannot be spent. A fill that
         only reduces a position (selling a holding, buying to cover) is never
         refused: it lowers the account's risk, and refusing could trap it.
         """
-        if not buying and change.opened and not portfolio.allow_short:
+        if not fill.buying and fill.opened and not portfolio.allow_short:
             return (
-                f"Insufficient holdings: selling {change.closed + change.opened}, "
-                f"{max(change.before, Decimal('0'))} held "
+                f"Insufficient holdings: selling {fill.quantity}, "
+                f"{max(fill.before, ZERO)} held "
                 "(short selling is not enabled for this portfolio)"
             )
-        if not change.opened:
+        if not fill.opened:
             return None
 
         # Collateral for every other short, plus this instrument's after the fill.
         others = await short_collateral(self.db, portfolio.id) - _collateral(
-            change.before, change.average_before
+            fill.before, fill.book_before
         )
-        reserved_after = others + _collateral(change.after, change.average_after)
-        if buying:
-            required = notional + commission
+        reserved_after = others + _collateral(fill.after, fill.book_after)
+        if fill.buying:
+            required = fill.notional + fill.commission
             available = portfolio.cash_balance - reserved_after
             if required > available:
                 held = f" ({reserved_after} is held against short positions)"
                 return (
                     f"Insufficient cash: {required} required, "
-                    f"{max(available, Decimal('0'))} available{held if reserved_after else ''}"
+                    f"{max(available, ZERO)} available{held if reserved_after else ''}"
                 )
             return None
 
-        cash_after = portfolio.cash_balance + notional - commission
+        cash_after = portfolio.cash_balance + fill.cash
         if reserved_after > cash_after:
             return (
                 f"Insufficient margin: short positions need {reserved_after} of cash "
@@ -434,76 +553,37 @@ class OrderService:
         portfolio: Portfolio,
         instrument: Instrument,
         position: Position | None,
-        change: "_PositionChange",
+        fill: _Fill,
         trade: Trade,
-        notional: Decimal,
-        buying: bool,
     ) -> None:
-        """Update the position and cash, and post the fill to the ledger.
-
-        A fill can close (part of) the existing position and open a new one on
-        the other side, for example selling 15 while 10 are held: 10 are sold
-        and 5 sold short. The closed part releases its cost and realises P&L;
-        the opened part is carried at its fill price.
-        """
-        postings: list[Posting] = [Posting(LedgerAccount.FEES, trade.commission)]
-        closed_notional = quantize(change.closed * trade.fill_price)
-        opened_notional = notional - closed_notional
-
-        if change.closed:
-            closing_long = change.before > 0
-            account = LedgerAccount.SECURITIES if closing_long else LedgerAccount.SHORT_POSITIONS
-            if change.after == 0 or change.opened:
-                # The position is closed out: release the ledger's exact
-                # remaining balance so the account returns to zero.
-                ledger_cost = abs(
-                    await securities_cost(self.db, portfolio.id, instrument.id, account)
-                )
-                cost = ledger_cost or quantize(change.closed * change.average_before)
-            else:
-                cost = quantize(change.closed * change.average_before)
-            if closing_long:
-                postings += [
-                    Posting(LedgerAccount.SECURITIES, -cost, instrument.id),
-                    Posting(LedgerAccount.REALIZED_PNL, cost - closed_notional),
-                ]
-            else:
-                postings += [
-                    Posting(LedgerAccount.SHORT_POSITIONS, cost, instrument.id),
-                    Posting(LedgerAccount.REALIZED_PNL, closed_notional - cost),
-                ]
-        if change.opened:
-            postings.append(
-                Posting(LedgerAccount.SECURITIES, opened_notional, instrument.id)
-                if buying
-                else Posting(LedgerAccount.SHORT_POSITIONS, -opened_notional, instrument.id)
-            )
-
+        """Update the position and cash, and post the fill to the ledger."""
         if position is None:
             self.db.add(
                 Position(
                     portfolio_id=portfolio.id,
                     instrument_id=instrument.id,
-                    quantity=change.after,
-                    average_price=change.average_after,
+                    quantity=fill.after,
+                    average_price=fill.average_after,
+                    book_cost=fill.book_after,
                 )
             )
-        elif change.after == 0:
+        elif fill.after == 0:
             await self.db.delete(position)
         else:
-            position.quantity = change.after
-            position.average_price = change.average_after
+            position.quantity = fill.after
+            position.average_price = fill.average_after
+            position.book_cost = fill.book_after
 
-        cash = -(notional + trade.commission) if buying else notional - trade.commission
-        portfolio.cash_balance += cash
-        postings.append(Posting(LedgerAccount.CASH, cash))
+        portfolio.cash_balance += fill.cash
         await post_transaction(
             self.db,
             portfolio=portfolio,
-            kind=LedgerKind.TRADE_BUY if buying else LedgerKind.TRADE_SELL,
-            postings=postings,
+            kind=LedgerKind.TRADE_BUY if fill.buying else LedgerKind.TRADE_SELL,
+            postings=fill.postings(instrument.id),
             occurred_at=trade.executed_at,
-            description=_describe(change, buying, instrument.symbol, trade),
+            description=fill.describe(
+                instrument.symbol, instrument.currency_code, portfolio.base_currency
+            ),
             trade_id=trade.id,
         )
 
@@ -562,9 +642,10 @@ class OrderService:
                 continue
             try:
                 quote = await self.quotes.get_quote(instrument.id)
-            except QuoteUnavailableError:
-                continue  # stays open until a price is available
-            await self._execute(order, portfolio, instrument, quote)
+                rate = await self.fx.get_rate(instrument.currency_code, portfolio.base_currency)
+            except (QuoteUnavailableError, FxUnavailableError):
+                continue  # stays open until a price and exchange rate are available
+            await self._execute(order, portfolio, instrument, quote, rate)
             if order.status != OrderStatus.OPEN.value:
                 changed.append(order)
         return changed

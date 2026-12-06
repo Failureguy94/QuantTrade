@@ -90,19 +90,30 @@ class PositionRead(BaseModel):
 
     instrument_id: uuid.UUID
     symbol: str
+    currency_code: str = Field(description="The instrument's currency; average_price is in it.")
     quantity: DecimalStr
     average_price: DecimalStr
+    book_cost: DecimalStr = Field(
+        description="Cost in the portfolio's currency (negative for a short: proceeds owed)."
+    )
 
 
 class PositionValuationRead(BaseModel):
+    """Prices are in the instrument's currency; cost_basis, market_value and
+    unrealized_pnl in the portfolio's, converted at fx_rate."""
+
     model_config = ConfigDict(from_attributes=True)
 
     instrument_id: uuid.UUID
     symbol: str
+    currency_code: str
     quantity: DecimalStr
     average_price: DecimalStr
     cost_basis: DecimalStr
     market_price: DecimalStr
+    fx_rate: DecimalStr = Field(
+        description="Units of the portfolio's currency per unit of the instrument's."
+    )
     market_value: DecimalStr
     unrealized_pnl: DecimalStr
     price_as_of: datetime | None
@@ -192,7 +203,10 @@ class TradeRead(BaseModel):
     fill_price: DecimalStr
     commission: DecimalStr
     slippage: DecimalStr
-    currency_code: str
+    currency_code: str = Field(description="Currency of fill_price, commission and slippage.")
+    fx_rate: DecimalStr = Field(
+        description="Units of the portfolio's currency per unit of currency_code at the fill."
+    )
     executed_at: datetime
 
 

@@ -31,15 +31,39 @@ def _seed(symbol: str) -> int:
     return int.from_bytes(hashlib.sha256(symbol.upper().encode()).digest()[:8], "big")
 
 
+# Rough value of one unit in US dollars, so made-up exchange rates are plausible.
+_USD_VALUE = {
+    "USD": 1.0, "EUR": 1.08, "GBP": 1.27, "CHF": 1.12, "JPY": 0.0067, "CNY": 0.138,
+    "INR": 0.012, "HKD": 0.128, "SGD": 0.74, "CAD": 0.73, "AUD": 0.66,
+}
+_FX_SUFFIX = "=X"
+
+
+def _fx_level(symbol: str) -> float | None:
+    """Starting rate for a 'BASEQUOTE=X' pair, or None if it is not one we know."""
+    pair = symbol.upper().removesuffix(_FX_SUFFIX)
+    if not symbol.upper().endswith(_FX_SUFFIX) or len(pair) != 6:
+        return None
+    base, quote = _USD_VALUE.get(pair[:3]), _USD_VALUE.get(pair[3:])
+    if base is None or quote is None:
+        return None
+    return base / quote
+
+
 def _daily_frame(symbol: str, today: date) -> pd.DataFrame:
     """Every weekday bar from the epoch to ``today``, identical on every call."""
     days = pd.bdate_range(_EPOCH, today, tz="UTC")
     rng = np.random.default_rng(_seed(symbol))
     count = len(days)
-    # Per-symbol character: starting price, drift and volatility.
-    start_price = float(rng.uniform(20, 400))
-    drift = float(rng.uniform(0.0001, 0.0006))
-    volatility = float(rng.uniform(0.009, 0.022))
+    fx_level = _fx_level(symbol)
+    if fx_level is not None:
+        # An exchange rate: no trend and low volatility around a realistic level.
+        start_price, drift, volatility = fx_level, 0.0, 0.003
+    else:
+        # Per-symbol character: starting price, drift and volatility.
+        start_price = float(rng.uniform(20, 400))
+        drift = float(rng.uniform(0.0001, 0.0006))
+        volatility = float(rng.uniform(0.009, 0.022))
 
     returns = rng.normal(drift, volatility, count)
     close = start_price * np.exp(np.cumsum(returns))
@@ -87,6 +111,10 @@ class SyntheticProvider(MarketDataProvider):
     def resolve_symbol(self, exchange_mic: str, ticker: str) -> str | None:
         # Qualified by exchange, so the same ticker on two exchanges differs.
         return f"{exchange_mic}:{ticker}"
+
+    def fx_symbol(self, base_currency: str, quote_currency: str) -> str | None:
+        symbol = f"{base_currency.upper()}{quote_currency.upper()}{_FX_SUFFIX}"
+        return symbol if _fx_level(symbol) is not None else None
 
     def _frame(self, provider_symbol: str, start: datetime, end: datetime, interval: str):
         if interval not in self.capabilities.supported_intervals:

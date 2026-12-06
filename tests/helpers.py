@@ -10,6 +10,7 @@ import pandas as pd
 from app.market_data.base import MarketDataProvider
 from app.market_data.exceptions import NoDataFoundError
 from app.market_data.types import OHLCVRecord, PriceAdjustmentMode, ProviderCapabilities
+from app.trading.fx import FxService
 from app.trading.quotes import QuoteService
 
 PRICE_QUANTUM = Decimal("0.000001")
@@ -106,6 +107,14 @@ class FakeProvider(MarketDataProvider):
     def set_quote(self, symbol: str, price: str | Decimal) -> None:
         self.quotes[symbol] = Decimal(str(price))
         QuoteService.clear_cache()
+
+    def fx_symbol(self, base_currency: str, quote_currency: str) -> str | None:
+        return f"{base_currency}{quote_currency}=X"
+
+    def set_fx(self, base_currency: str, quote_currency: str, rate: str | Decimal) -> None:
+        """Today's price of one ``base_currency`` in ``quote_currency``."""
+        self.quotes[self.fx_symbol(base_currency, quote_currency)] = Decimal(str(rate))
+        FxService.clear_cache()
 
     async def fetch_historical_bars(
         self,

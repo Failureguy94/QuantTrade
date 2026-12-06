@@ -14,6 +14,7 @@ from app.core.money import MAX_LEDGER_VALUE, ZERO, quantize
 from app.models.identity import Instrument
 from app.models.portfolio import EquitySnapshot, Portfolio, PortfolioAllocation, Position
 from app.models.research import Strategy
+from app.trading.fx import RATE_QUANTUM, FxService, FxUnavailableError
 from app.trading.ledger import LedgerAccount, LedgerKind, Posting, post_transaction
 from app.trading.quotes import QuoteService, QuoteUnavailableError
 
@@ -28,25 +29,32 @@ def short_margin_multiplier() -> Decimal:
 async def short_collateral(db: AsyncSession, portfolio_id: uuid.UUID) -> Decimal:
     """Cash that must stay in the portfolio while its short positions are open.
 
-    Each short is valued at the price it was opened at, not marked to market, so
-    the amount only changes when a short is opened or covered (see ADR-021).
+    Each short is valued at its book cost, the proceeds of the sales that opened
+    it, not marked to market, so the amount only changes when a short is opened
+    or covered (see ADR-021).
     """
     total = await db.scalar(
-        select(
-            func.coalesce(func.sum(-Position.quantity * Position.average_price), 0)
-        ).where(Position.portfolio_id == portfolio_id, Position.quantity < 0)
+        select(func.coalesce(func.sum(-Position.book_cost), 0)).where(
+            Position.portfolio_id == portfolio_id, Position.quantity < 0
+        )
     )
     return quantize(Decimal(total or 0) * short_margin_multiplier())
 
 
 @dataclass(frozen=True)
 class PositionValuation:
+    """One position marked to market. ``average_price`` and ``market_price`` are
+    in the instrument's ``currency_code``; ``cost_basis``, ``market_value`` and
+    ``unrealized_pnl`` in the portfolio's currency, converted at ``fx_rate``."""
+
     instrument_id: uuid.UUID
     symbol: str
+    currency_code: str
     quantity: Decimal
     average_price: Decimal
     cost_basis: Decimal
     market_price: Decimal
+    fx_rate: Decimal
     market_value: Decimal
     unrealized_pnl: Decimal
     price_as_of: datetime | None
@@ -169,13 +177,15 @@ async def move_cash(
 async def value_portfolio(
     db: AsyncSession, portfolio: Portfolio, quotes: QuoteService
 ) -> PortfolioValuation:
-    """Mark the portfolio to market.
+    """Mark the portfolio to market, in its own currency.
 
-    A position whose instrument has no usable quote is carried at cost and
-    reported in ``warnings`` rather than failing the whole valuation.
+    A position whose instrument has no usable quote, or whose currency has no
+    usable exchange rate, is carried at cost and reported in ``warnings`` rather
+    than failing the whole valuation.
     """
+    fx = FxService(db, quotes.provider)
     stmt = (
-        select(Position, Instrument.symbol)
+        select(Position, Instrument.symbol, Instrument.currency_code)
         .join(Instrument, Instrument.id == Position.instrument_id)
         .where(Position.portfolio_id == portfolio.id)
         .order_by(Instrument.symbol)
@@ -186,28 +196,38 @@ async def value_portfolio(
     unrealized = ZERO
     short_cost = ZERO
 
-    for position, symbol in (await db.execute(stmt)).all():
+    for position, symbol, currency in (await db.execute(stmt)).all():
         if position.quantity < 0:
-            short_cost -= position.quantity * position.average_price
-        cost_basis = quantize(position.quantity * position.average_price)
+            short_cost -= position.book_cost
         try:
             quote = await quotes.get_quote(position.instrument_id)
-            price, as_of, source = quote.price, quote.as_of, quote.source
-        except QuoteUnavailableError as exc:
+            rate = await fx.get_rate(currency, portfolio.base_currency)
+        except (QuoteUnavailableError, FxUnavailableError) as exc:
             price, as_of, source = position.average_price, None, "COST"
+            fx_rate = (
+                position.book_cost / (position.quantity * position.average_price)
+                if position.average_price
+                else Decimal("1")
+            ).quantize(RATE_QUANTUM)
+            market_value = position.book_cost
             warnings.append(f"{symbol}: valued at cost ({exc})")
-        market_value = quantize(position.quantity * price)
-        pnl = market_value - cost_basis
+        else:
+            price, as_of, source = quote.price, quote.as_of, quote.source
+            fx_rate = rate.rate
+            market_value = quantize(position.quantity * price * fx_rate)
+        pnl = market_value - position.book_cost
         positions_value += market_value
         unrealized += pnl
         valuations.append(
             PositionValuation(
                 instrument_id=position.instrument_id,
                 symbol=symbol,
+                currency_code=currency,
                 quantity=position.quantity,
                 average_price=position.average_price,
-                cost_basis=cost_basis,
+                cost_basis=position.book_cost,
                 market_price=price,
+                fx_rate=fx_rate,
                 market_value=market_value,
                 unrealized_pnl=pnl,
                 price_as_of=as_of,

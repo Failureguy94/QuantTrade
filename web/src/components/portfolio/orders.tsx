@@ -58,9 +58,12 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
   const [idempotencyKey, setIdempotencyKey] = useState(newKey);
   const [outcome, setOutcome] = useState<Order | null>(null);
 
-  const tradable = (instruments.data?.items ?? []).filter(
-    (instrument) => instrument.currency_code === portfolio.base_currency,
-  );
+  // Everything can be traded; instruments in the portfolio's own currency come first.
+  const all = instruments.data?.items ?? [];
+  const tradable = [
+    ...all.filter((instrument) => instrument.currency_code === portfolio.base_currency),
+    ...all.filter((instrument) => instrument.currency_code !== portfolio.base_currency),
+  ];
   const instrument = tradable.find((candidate) => candidate.id === instrumentId) ?? tradable[0];
 
   function place(event: React.FormEvent) {
@@ -99,7 +102,8 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
         <CardTitle>Place an order</CardTitle>
         <CardDescription>
           Market orders fill at the latest daily price plus slippage. Limit orders wait until the
-          price reaches your limit.
+          price reaches your limit. Instruments priced in another currency are converted into{" "}
+          {portfolio.base_currency} at the latest exchange rate.
           {portfolio.allow_short
             ? " Selling more than you hold opens a short position; 150% of its value is held from your cash as collateral."
             : ""}
@@ -110,8 +114,7 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
           <LoadingRows rows={3} />
         ) : tradable.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No instrument is priced in {portfolio.base_currency}, so this portfolio has nothing it
-            can trade.
+            There are no instruments to trade yet.
           </p>
         ) : (
           <form onSubmit={place} className="space-y-4">
@@ -125,6 +128,9 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
                   {tradable.map((candidate) => (
                     <option key={candidate.id} value={candidate.id}>
                       {candidate.symbol} · {candidate.name}
+                      {candidate.currency_code !== portfolio.base_currency
+                        ? ` · ${candidate.currency_code}`
+                        : ""}
                     </option>
                   ))}
                 </NativeSelect>
@@ -169,7 +175,7 @@ function OrderTicket({ portfolio }: { portfolio: Portfolio }) {
                 )}
               </Field>
               {type === "LIMIT" ? (
-                <Field label={`Limit price (${portfolio.base_currency})`}>
+                <Field label={`Limit price (${instrument?.currency_code ?? portfolio.base_currency})`}>
                   {(props) => (
                     <Input
                       {...props}
@@ -238,7 +244,6 @@ function OrderDialog({
   onClose: () => void;
 }) {
   const detail = useOrderDetail(portfolio.id, orderId);
-  const currency = portfolio.base_currency;
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
       <DialogContent className="sm:max-w-lg">
@@ -272,10 +277,11 @@ function OrderDialog({
                   {detail.data.trades.map((trade) => (
                     <li key={trade.id} className="flex justify-between gap-4 tabular-nums">
                       <span>
-                        {formatNumber(trade.quantity, 4)} at {formatMoney(trade.fill_price, currency)}
+                        {formatNumber(trade.quantity, 4)} at{" "}
+                        {formatMoney(trade.fill_price, trade.currency_code)}
                       </span>
                       <span className="text-muted-foreground">
-                        commission {formatMoney(trade.commission, currency)}
+                        commission {formatMoney(trade.commission, trade.currency_code)}
                       </span>
                     </li>
                   ))}
@@ -294,12 +300,14 @@ export function PortfolioOrders({ portfolio }: { portfolio: Portfolio }) {
   const instruments = useInstruments();
   const cancel = useCancelOrder(portfolio.id);
   const [openOrder, setOpenOrder] = useState<Order | null>(null);
-  const currency = portfolio.base_currency;
 
   const symbols = new Map(
     (instruments.data?.items ?? []).map((instrument) => [instrument.id, instrument.symbol]),
   );
   const symbolOf = (order: Order) => symbols.get(order.instrument_id) ?? "…";
+  const currencies = new Map(
+    (instruments.data?.items ?? []).map((instrument) => [instrument.id, instrument.currency_code]),
+  );
 
   return (
     <div className="grid gap-6 lg:grid-cols-[22rem_1fr]">
@@ -356,7 +364,12 @@ export function PortfolioOrders({ portfolio }: { portfolio: Portfolio }) {
                         {formatNumber(order.quantity, 4)}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {order.limit_price ? formatMoney(order.limit_price, currency) : "—"}
+                        {order.limit_price
+                          ? formatMoney(
+                              order.limit_price,
+                              currencies.get(order.instrument_id) ?? portfolio.base_currency,
+                            )
+                          : "—"}
                       </TableCell>
                       <TableCell>
                         <StatusBadge status={order.status} />

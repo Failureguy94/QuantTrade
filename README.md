@@ -29,8 +29,8 @@ only, and do not keep anything there you cannot afford to lose.
   optional shorting, and performance metrics. Every run is stored as a reproducible
   experiment.
 - **Paper trading**: market and limit orders, an order state machine with event
-  history, idempotent submission, positions and cash, and optional short selling with
-  cash collateral.
+  history, idempotent submission, positions and cash, optional short selling with
+  cash collateral, and instruments in other currencies converted at the exchange rate.
 - **Accounting**: a double-entry ledger behind every cash and position change, with a
   reconciliation endpoint.
 - **Risk**: historical, parametric and Monte Carlo Value-at-Risk and expected
@@ -71,8 +71,9 @@ are in [docs/architecture-decisions.md](docs/architecture-decisions.md).
 This is a research and paper-trading system. It does not connect to a broker and must
 not be used to handle real money.
 
-- **Single currency per portfolio.** An order for an instrument in another currency is
-  rejected; FX conversion is not implemented.
+- **Cash is held in one currency per portfolio.** Trades in other currencies are
+  converted at the latest daily exchange rate, with no spread or conversion fee, and
+  there are no foreign-currency cash balances (see ADR-022).
 - **Short selling is simplified.** It is off unless a portfolio enables it. Borrowing
   is free and always available, and collateral is fixed when a short is opened: there
   are no margin calls as the price moves (see ADR-021). Backtests can short too,
@@ -293,9 +294,8 @@ Re-running the same request on the same data gives the same result.
 
 **Orders.** `side` is `BUY` or `SELL`; `order_type` is `MARKET` (default) or `LIMIT`
 with a `limit_price`. Submitting returns `201` with the order. An order the paper
-broker refuses — not enough cash, nothing to sell, not enough margin, no usable price,
-wrong currency —
-is still created, with `status: REJECTED` and a `rejection_reason`, so always read
+broker refuses — not enough cash, nothing to sell, not enough margin, no usable price
+or exchange rate — is still created, with `status: REJECTED` and a `rejection_reason`, so always read
 `status`. A limit order that is not yet marketable is `OPEN` until it is filled by
 the worker (or by calling `/orders/process` yourself) or cancelled.
 
@@ -310,6 +310,17 @@ the newest stored daily candle is used instead, and if the newest price is older
 `PAPER_SLIPPAGE_BPS`, sells at the reference minus it, never beyond a limit price;
 `PAPER_COMMISSION_BPS` of notional is charged.
 
+**Other currencies.** A portfolio can trade an instrument priced in any currency.
+The order, its limit price, the fill price and commission are in the instrument's
+currency; the fill is converted into the portfolio's currency at the close of the
+latest daily bar of the currency pair (Yahoo `INRUSD=X`, or the inverse pair
+inverted), which is recorded on the trade as `fx_rate`. Rates are cached like quotes
+and kept in `fx_rates`; if the provider cannot be reached the newest stored rate is
+used, and a rate older than `QUOTE_MAX_AGE_DAYS` is refused. Positions keep their
+average price in the instrument's currency and their `book_cost` in the portfolio's,
+and the valuation converts market value at today's rate, so unrealised P&L includes
+the currency's move.
+
 **Short selling.** Create the portfolio with `"allow_short": true`, or switch it with
 `PATCH /portfolios/{id}`. A `SELL` for more than is held then sells the rest short: the
 position's `quantity` goes negative and the proceeds are credited to cash. Cash worth
@@ -323,9 +334,12 @@ close a position and open one on the other side (selling 15 while 10 are held le
 **Ledger.** Each deposit, withdrawal and fill posts one balanced transaction (debits
 positive, credits negative, summing to zero) across `CASH`, `SECURITIES` (long
 holdings at cost), `SHORT_POSITIONS` (shares owed, at the price they were sold short),
-`CONTRIBUTED_CAPITAL`, `REALIZED_PNL` and `FEES`. `/ledger/balances` compares the
-ledger with the portfolio's cash and positions, longs and shorts separately, and
-reports `is_reconciled`.
+`CONTRIBUTED_CAPITAL`, `REALIZED_PNL`, `FX_PNL` and `FEES`, all in the portfolio's
+currency. When a position in another currency is reduced, the realised result is split:
+the price move, valued at today's rate, goes to `REALIZED_PNL` and the rest, the
+exchange rate's move on the position's cost, to `FX_PNL`. `/ledger/balances` compares
+the ledger with the portfolio's cash and positions' book cost, longs and shorts
+separately, and reports `is_reconciled`; they must agree to the last decimal.
 
 ### Risk
 
@@ -341,7 +355,10 @@ Give exactly one of `portfolio_id` or `experiment_id`, plus optionally `method`
 
 Value-at-Risk and expected shortfall are reported as positive fractions of portfolio
 value and as currency amounts. A portfolio report measures the *current* holdings
-over the last `lookback_days` sessions; an experiment report uses the returns of the
+over the last `lookback_days` sessions, in the portfolio's currency: prices of
+positions in other currencies are converted day by day with the pair's rate history,
+so the currency's moves count as risk (if no history is available the latest rate is
+used and the report warns that currency risk is left out); an experiment report uses the returns of the
 backtest's equity curve. Horizons longer than one period use square-root-of-time
 scaling for the historical and parametric methods and are simulated directly by Monte
 Carlo. The Monte Carlo seed is stored with the report (generated if you do not supply

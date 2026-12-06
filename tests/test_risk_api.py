@@ -370,3 +370,69 @@ async def test_reports_are_listed_filtered_and_private(
     orphan = (await async_client.get(f"{BASE}/{experiment_report['id']}", headers=alice)).json()
     assert orphan["experiment_id"] is None
     assert orphan["results"] == experiment_report["results"]
+
+
+async def test_foreign_positions_are_measured_in_the_portfolio_currency(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    """An INR stock in a USD portfolio: returns include the rupee's moves."""
+    reliance = instruments["XNSE:RELIANCE"]
+    prices = random_walk(150, seed=3, start=2900)
+    # Quoted the usual way round, rupees per dollar: the API inverts it.
+    usd_inr = random_walk(150, seed=4, start=83)
+    fake_provider.history["RELIANCE.NS"] = recent_bars(prices)
+    fake_provider.history["USDINR=X"] = recent_bars(usd_inr)
+    fake_provider.set_quote("RELIANCE.NS", str(prices[-1]))
+
+    created = await async_client.post(
+        PORTFOLIOS,
+        json={"name": "Abroad", "base_currency": "USD", "initial_capital": "100000"},
+        headers=auth_headers,
+    )
+    portfolio_id = created.json()["id"]
+    await buy(async_client, auth_headers, portfolio_id, reliance, "100")
+
+    response = await async_client.post(
+        BASE, json={"portfolio_id": portfolio_id, "lookback_days": 100}, headers=auth_headers
+    )
+    assert response.status_code == 201, response.text
+    results = response.json()["results"]
+    assert results["warnings"] == []
+
+    dollars = np.array(prices[-101:]) / np.array(usd_inr[-101:])
+    cash = float(
+        (await async_client.get(f"{PORTFOLIOS}/{portfolio_id}", headers=auth_headers)).json()[
+            "cash_balance"
+        ]
+    )
+    value = cash + 100 * dollars[-1]
+    returns = (100 * dollars[-1] / value) * (dollars[1:] / dollars[:-1] - 1)
+    # Reported to eight decimals.
+    assert results["value_at_risk"] == pytest.approx(-np.quantile(returns, 0.05), abs=1e-8)
+    assert float(results["positions"][0]["market_value"]) == pytest.approx(
+        100 * dollars[-1], rel=1e-7
+    )
+
+
+async def test_without_rate_history_the_report_says_so(
+    async_client: AsyncClient, auth_headers, instruments, fake_provider: FakeProvider
+):
+    reliance = instruments["XNSE:RELIANCE"]
+    prices = random_walk(150, seed=3, start=2900)
+    fake_provider.history["RELIANCE.NS"] = recent_bars(prices)
+    fake_provider.set_quote("RELIANCE.NS", str(prices[-1]))
+    fake_provider.set_fx("INR", "USD", "0.012")  # today's rate only
+
+    created = await async_client.post(
+        PORTFOLIOS,
+        json={"name": "Abroad", "base_currency": "USD", "initial_capital": "100000"},
+        headers=auth_headers,
+    )
+    portfolio_id = created.json()["id"]
+    await buy(async_client, auth_headers, portfolio_id, reliance, "100")
+    response = await async_client.post(
+        BASE, json={"portfolio_id": portfolio_id, "lookback_days": 100}, headers=auth_headers
+    )
+    assert response.status_code == 201, response.text
+    warnings = response.json()["results"]["warnings"]
+    assert any("INR/USD rates start on" in warning for warning in warnings)

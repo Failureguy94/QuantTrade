@@ -161,7 +161,10 @@ export function PortfolioOverview({ portfolio }: { portfolio: Portfolio }) {
       <Card>
         <CardHeader>
           <CardTitle>Positions</CardTitle>
-          <CardDescription>Valued at the latest daily reference price.</CardDescription>
+          <CardDescription>
+            Valued at the latest daily reference price; positions in other currencies are
+            converted into {currency} at the latest exchange rate.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {data.positions.length === 0 ? (
@@ -198,12 +201,15 @@ export function PortfolioOverview({ portfolio }: { portfolio: Portfolio }) {
                         {formatNumber(position.quantity, 4)}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {formatMoney(position.average_price, currency)}
+                        {formatMoney(position.average_price, position.currency_code)}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {formatMoney(position.market_price, currency)}
+                        {formatMoney(position.market_price, position.currency_code)}
                         <span className="block text-xs text-muted-foreground">
                           {position.price_as_of ? formatDate(position.price_as_of) : "at cost"}
+                          {position.currency_code !== currency
+                            ? ` · ${Number(position.fx_rate)} ${currency}/${position.currency_code}`
+                            : ""}
                         </span>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
