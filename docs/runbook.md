@@ -114,7 +114,7 @@ Anything written between step 2 and step 4 stays behind, so pick a quiet moment.
 |---|---|---|
 | `JWT_SECRET` | Render env | Every access token stops working at once. Sessions survive: refresh tokens are random values stored as hashes, not signed with this secret, so the web app silently gets a new access token. |
 | Database password | Neon console, Roles, reset; then `DATABASE_URL` on Render | The API cannot connect until `DATABASE_URL` is updated and redeployed. Update any local `.env` that uses it. |
-| `SMTP_PASSWORD` | Render env | Emails fail until updated. |
+| `BREVO_API_KEY` (or `SMTP_PASSWORD`) | Render env | Emails fail until updated. Create the new key in Brevo, set it on Render, deploy, then delete the old key. |
 | `API_BASE_URL` | Vercel env | Not secret; change it to point the web app at another API, then redeploy the web app. |
 
 After changing a Render variable, deploy (above). After changing a Vercel variable,
@@ -141,7 +141,10 @@ or change password).
   does not know. `sslmode` and `channel_binding` are translated; remove anything else.
 - **`prepared statement ... does not exist`.** The URL points at a transaction-mode
   pooler (Neon's `-pooler` address). Use the direct address.
-- **Emails are not arriving.** Without `EMAIL_BACKEND=smtp` and the `SMTP_*`
-  settings, emails are only written to the log.
+- **Emails are not arriving.** With `EMAIL_BACKEND=console`, emails are only written
+  to the log. Render's free plan blocks SMTP ports, so `smtp` times out there; use
+  `brevo`. Delivery failures are logged as "Could not send email", with Brevo's reason
+  (for example an unverified `EMAIL_FROM`). Check the recipient's spam folder: mail from
+  a free-mail sender such as Gmail sent through Brevo often lands there.
 - **Backtest stuck in `QUEUED`.** The worker is not running: the API is asleep or
   `WORKER_EMBEDDED=false` without a separate `python -m app.worker`.

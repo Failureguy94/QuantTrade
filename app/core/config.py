@@ -1,5 +1,6 @@
 import json
 from decimal import Decimal
+from email.utils import parseaddr
 from functools import lru_cache
 from typing import Annotated, Self
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -84,7 +85,9 @@ class Settings(BaseSettings):
     # Where the links in emails point (the web application).
     frontend_base_url: str = "http://localhost:3000"
 
-    # Email delivery: "console" logs the message, "smtp" sends it.
+    # Email delivery: "console" logs the message, "smtp" sends it through a relay,
+    # "brevo" through Brevo's HTTP API (for hosts that block SMTP ports, such as
+    # Render's free plan). EMAIL_FROM must be a sender verified with the provider.
     email_backend: str = "console"
     email_from: str = "Quant <no-reply@quant.example>"
     smtp_host: str = ""
@@ -92,6 +95,7 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_starttls: bool = True
+    brevo_api_key: str = ""
 
     # Abuse limits. Counters live in process memory (one API process, see ADR-016).
     rate_limit_enabled: bool = True
@@ -179,8 +183,8 @@ class Settings(BaseSettings):
     @classmethod
     def known_email_backend(cls, value: str) -> str:
         value = value.strip().lower()
-        if value not in {"console", "smtp"}:
-            raise ValueError("EMAIL_BACKEND must be 'console' or 'smtp'")
+        if value not in {"console", "smtp", "brevo"}:
+            raise ValueError("EMAIL_BACKEND must be 'console', 'smtp' or 'brevo'")
         return value
 
     @model_validator(mode="after")
@@ -188,6 +192,10 @@ class Settings(BaseSettings):
         """Refuse to start in production with settings that are only safe locally."""
         if self.email_backend == "smtp" and not self.smtp_host:
             raise ValueError("EMAIL_BACKEND=smtp requires SMTP_HOST")
+        if self.email_backend == "brevo" and not self.brevo_api_key:
+            raise ValueError("EMAIL_BACKEND=brevo requires BREVO_API_KEY")
+        if self.email_backend != "console" and "@" not in parseaddr(self.email_from)[1]:
+            raise ValueError("EMAIL_FROM must be an address, such as 'Name <you@example.com>'")
         if not self.is_production:
             return self
 

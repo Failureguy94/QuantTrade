@@ -81,6 +81,20 @@ def test_smtp_backend_needs_a_host_in_any_environment():
         build(app_env="development", email_backend="smtp", smtp_host="")
 
 
+def test_brevo_backend_needs_a_key_and_a_sender_address():
+    with pytest.raises(ValidationError, match="requires BREVO_API_KEY"):
+        build(email_backend="brevo", brevo_api_key="")
+    with pytest.raises(ValidationError, match="EMAIL_FROM must be an address"):
+        build(email_backend="brevo", brevo_api_key="key", email_from="QuantTrade")
+    settings = build(
+        email_backend="brevo",
+        brevo_api_key="key",
+        email_from="QuantTrade <sender@example.com>",
+        require_email_verification=True,
+    )
+    assert settings.require_email_verification
+
+
 def test_unknown_email_backend_is_refused():
     with pytest.raises(ValidationError, match="EMAIL_BACKEND"):
         build(email_backend="carrier-pigeon")

@@ -9,6 +9,10 @@ path (`/api/v1`); a breaking API change would get a new path, not just a new rel
 
 ### Added
 
+- `EMAIL_BACKEND=brevo` sends verification and password-reset emails through Brevo's
+  HTTPS API (`BREVO_API_KEY`), for hosts that block outbound SMTP such as Render's free
+  plan. Any backend other than `console` now needs an address in `EMAIL_FROM`.
+
 - Statistical validation: every backtest performance metric and every VaR and expected
   shortfall method is checked in the test suite against independent references
   (empyrical, SciPy, the exact lognormal answer for Monte Carlo, published normal

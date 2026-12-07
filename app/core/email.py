@@ -2,13 +2,19 @@
 
 ``console`` writes the message to the log, which is what development and tests need.
 ``smtp`` sends it through any SMTP relay (most transactional providers offer one).
+``brevo`` sends it through Brevo's HTTP API, over HTTPS, for hosts that block outbound
+SMTP ports (Render's free plan blocks 25, 465 and 587).
 """
 
 import asyncio
+import json
 import logging
 import smtplib
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from email.message import EmailMessage
+from email.utils import parseaddr
 from typing import Protocol
 
 from app.core.config import Settings, settings
@@ -70,9 +76,58 @@ class SmtpEmailSender:
         await asyncio.to_thread(self._send_sync, email)
 
 
+class EmailDeliveryError(RuntimeError):
+    """The provider did not accept the message."""
+
+
+class BrevoEmailSender:
+    """Brevo's transactional email API: https://developers.brevo.com/reference/sendtransacemail"""
+
+    URL = "https://api.brevo.com/v3/smtp/email"
+
+    def __init__(self, config: Settings) -> None:
+        self._api_key = config.brevo_api_key
+        name, address = parseaddr(config.email_from)
+        self._sender = {"email": address, **({"name": name} if name else {})}
+
+    def payload(self, email: Email) -> dict:
+        return {
+            "sender": self._sender,
+            "to": [{"email": email.to}],
+            "subject": email.subject,
+            "textContent": email.body,
+        }
+
+    def _send_sync(self, email: Email) -> None:
+        request = urllib.request.Request(
+            self.URL,
+            data=json.dumps(self.payload(email)).encode(),
+            method="POST",
+            headers={
+                "api-key": self._api_key,
+                "accept": "application/json",
+                "content-type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:  # noqa: S310 - fixed https URL
+                status = response.status
+        except urllib.error.HTTPError as exc:
+            # Brevo explains refusals (unverified sender, bad key) in the body.
+            detail = exc.read(500).decode(errors="replace")
+            raise EmailDeliveryError(f"Brevo refused the email ({exc.code}): {detail}") from None
+        if not 200 <= status < 300:
+            raise EmailDeliveryError(f"Brevo answered {status}")
+
+    async def send(self, email: Email) -> None:
+        await asyncio.to_thread(self._send_sync, email)
+
+
 def build_email_sender(config: Settings = settings) -> EmailSender:
     if config.email_backend == "smtp":
         return SmtpEmailSender(config)
+    if config.email_backend == "brevo":
+        return BrevoEmailSender(config)
     return ConsoleEmailSender(include_body=not config.is_production)
 
 

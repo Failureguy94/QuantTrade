@@ -233,7 +233,7 @@ access tokens that have not yet expired.
 **Email.** Registration sends a verification link, and `/auth/forgot-password` a reset
 link, pointing at `FRONTEND_BASE_URL`. With `EMAIL_BACKEND=console` (the default) the
 message is written to the log (outside production only, because the link is a
-credential); set `EMAIL_BACKEND=smtp` to send it. Sign-in requires a
+credential); set `EMAIL_BACKEND=smtp` or `brevo` to send it. Sign-in requires a
 verified address only when `REQUIRE_EMAIL_VERIFICATION=true`.
 
 ### Strategies
@@ -416,8 +416,9 @@ Set in `.env` (see `.env.example`):
 | `CORS_ORIGINS` | `http://localhost:3000` | Allowed browser origins (comma-separated or a JSON list) |
 | `FRONTEND_BASE_URL` | `http://localhost:3000` | Where emailed links point |
 | `REQUIRE_EMAIL_VERIFICATION` | `false` | Refuse sign-in until the email is confirmed |
-| `EMAIL_BACKEND` | `console` | `console` (log) or `smtp` |
+| `EMAIL_BACKEND` | `console` | `console` (log), `smtp`, or `brevo` (HTTPS API, for hosts that block SMTP ports) |
 | `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_STARTTLS` | | SMTP delivery |
+| `BREVO_API_KEY` | | Brevo delivery; `EMAIL_FROM` must be a sender verified in Brevo |
 | `RATE_LIMIT_ENABLED` | `true` | Master switch for the limits below |
 | `RATE_LIMIT_AUTH_PER_MINUTE` | `20` | Account routes, per client address |
 | `RATE_LIMIT_BACKTESTS_PER_MINUTE` | `12` | Backtests, per user |
@@ -498,8 +499,10 @@ Anywhere else that runs a container works the same way. The image needs
 `FRONTEND_BASE_URL`; set `RUN_MIGRATIONS=true` unless you run `alembic upgrade head`
 as a separate release step, and `FORWARDED_ALLOW_IPS` to your proxy's address (or `*`
 if the container is only reachable through it) so rate limits see real client
-addresses. To send email, add `EMAIL_BACKEND=smtp` and the `SMTP_*` values; without
-them verification and password-reset emails are not delivered.
+addresses. To send email, add `EMAIL_BACKEND=smtp` and the `SMTP_*` values, or
+`EMAIL_BACKEND=brevo` and `BREVO_API_KEY`; without them verification and
+password-reset emails are not delivered. Render's free plan blocks outbound SMTP ports,
+so use `brevo` there.
 
 ## Background worker
 
